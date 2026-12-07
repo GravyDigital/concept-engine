@@ -357,9 +357,11 @@ EditorThemeManager::ThemeConfiguration EditorThemeManager::_create_theme_config(
 				preset_accent_color = Color(0.15, 0.55, 0.82);
 				preset_base_color = Color(0.89, 0.86, 0.79);
 				preset_contrast = light_contrast;
-			} else { // Default
-				preset_accent_color = Color(0.337, 0.62, 1.0);
-				preset_base_color = Color(0.161, 0.161, 0.161);
+			} else { // Default (Concept Engine Obsidian + Vermilion palette)
+				preset_accent_color = Color(0.941, 0.353, 0.275); // #F05A46 — readable vermilion-coral matching Concept Engine logo
+				preset_base_color = Color(0.106, 0.125, 0.149);   // #1B2026 — tactical obsidian-charcoal
+				preset_contrast = 0.28;
+				preset_icon_saturation = 1.6;
 			}
 
 			config.accent_color = preset_accent_color;

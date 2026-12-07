@@ -119,12 +119,17 @@ bool FidelityFXManager::post_vulkan_device_init(void *p_vk_physical_device, void
 
 	auto p_query = reinterpret_cast<PfnFfxQuery>(fn_ffxQuery);
 
+	VkDeviceContext dev_ctx{};
+	dev_ctx.vkDevice = static_cast<VkDevice>(vk_device);
+	dev_ctx.vkPhysicalDevice = static_cast<VkPhysicalDevice>(vk_physical_device);
+	dev_ctx.vkDeviceProcAddr = reinterpret_cast<PFN_vkGetDeviceProcAddr>(vk_get_device_proc_addr);
+
 	// Probe FSR 3.1 / FSR 4 Upscaler availability on this Vulkan device.
 	{
 		ffxQueryDescGetVersions qv{};
 		qv.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
 		qv.createDescType = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
-		qv.device = vk_physical_device;
+		qv.device = &dev_ctx;
 		uint64_t count = 0;
 		qv.outputCount = &count;
 		if (p_query(nullptr, &qv.header) == FFX_API_RETURN_OK && count > 0) {
@@ -137,7 +142,7 @@ bool FidelityFXManager::post_vulkan_device_init(void *p_vk_physical_device, void
 		ffxQueryDescGetVersions qv{};
 		qv.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
 		qv.createDescType = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;
-		qv.device = vk_physical_device;
+		qv.device = &dev_ctx;
 		uint64_t count = 0;
 		qv.outputCount = &count;
 		if (p_query(nullptr, &qv.header) == FFX_API_RETURN_OK && count > 0) {
