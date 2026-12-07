@@ -69,6 +69,7 @@ private:
 
 	uint32_t dlss_g_max_frames_to_generate = 0;
 	uint32_t frame_counter = 0;
+	void *current_frame_token = nullptr;
 	int active_reflex_mode = 0;
 	int active_dlss_g_mode = 0;
 	void *fn_vkGetInstanceProcAddr = nullptr;
@@ -153,6 +154,7 @@ public:
 	void free_viewport_resources(uint32_t p_viewport_id);
 
 	// Opt-in NVIDIA Reflex Low-Latency mode & PCL markers (default OFF).
+	void begin_frame();
 	void apply_reflex_mode(int p_mode);
 	int get_reflex_mode() const { return active_reflex_mode; }
 	void reflex_sleep();
@@ -161,6 +163,7 @@ public:
 	// Opt-in DLSS 4.5 Multi Frame Generation (DLSS-G / MFG, default OFF).
 	void apply_dlss_g_mode(int p_mode, uint32_t p_viewport_id = 0);
 	int get_dlss_g_mode() const { return active_dlss_g_mode; }
+	int get_dlss_g_status(uint32_t p_viewport_id = 0) const;
 	void *get_vk_get_instance_proc_addr() const { return fn_vkGetInstanceProcAddr; }
 
 	StreamlineManager();

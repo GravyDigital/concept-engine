@@ -107,12 +107,11 @@ void RenderSceneBuffersRD::update_samplers() {
 	float computed_mipmap_bias = texture_mipmap_bias;
 
 	if (use_taa || (RSE::scaling_3d_mode_type(scaling_3d_mode) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL)) {
-		// DLSS / DLAA already receive the optimal log2(scale) mipmap bias from RendererViewport;
-		// subtracting an extra -0.5 causes distant texture shimmering/aliasing under DLSS.
-		if (scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_DLSS && scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_DLAA) {
-			// Use negative mipmap LOD bias when TAA or FSR2 is enabled to compensate for loss of sharpness.
-			// This restores sharpness in still images to be roughly at the same level as without TAA,
-			// but moving scenes will still be blurrier.
+		// Use negative mipmap LOD bias when temporal upscaling (TAA, FSR2, FSR3, DLSS, DLAA) is enabled
+		// to keep distant textures crisp (matches NVIDIA DLSS Programming Guide log2(scale) - 0.5).
+		if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLAA) {
+			computed_mipmap_bias -= 0.25;
+		} else {
 			computed_mipmap_bias -= 0.5;
 		}
 	}

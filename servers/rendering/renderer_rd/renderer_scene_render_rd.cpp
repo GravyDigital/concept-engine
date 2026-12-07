@@ -547,7 +547,9 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 				}
 
 				StreamlineManager::DLSSDispatchParams *params = memnew(StreamlineManager::DLSSDispatchParams);
-				params->viewport_id = uint32_t(rb->get_render_target().get_id() & 0xFFFFFFFFu) ^ v;
+				// Use ViewportHandle(0) for the primary 3D viewport so DLSS SR, Reflex, and DLSS-G Multi Frame Generation
+				// all share the same Streamline viewport handle (constants, depth, motion vectors, HUDLess color).
+				params->viewport_id = (v == 0 && target_size.x >= 320 && target_size.y >= 200) ? 0u : (uint32_t(rb->get_render_target().get_id() & 0xFFFFFFFFu) ^ v);
 				params->is_dlaa = (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLAA);
 				params->reset_accumulation = false;
 				params->use_auto_exposure = use_auto_exp && exposure_rid.is_valid();

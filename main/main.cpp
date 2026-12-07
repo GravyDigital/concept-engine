@@ -5024,7 +5024,9 @@ bool Main::iteration() {
 #ifdef STREAMLINE_ENABLED
 	if (ProjectSettings::get_singleton()) {
 		StreamlineManager *sl_mgr = StreamlineManager::get_singleton();
-		if (sl_mgr != nullptr) {
+		if (sl_mgr != nullptr && sl_mgr->is_available()) {
+			// Advance the shared per-frame Streamline FrameToken once per frame so Reflex, DLSS SR, and DLSS-G stay synchronized.
+			sl_mgr->begin_frame();
 			if (ProjectSettings::get_singleton()->has_setting("rendering/anti_aliasing/dlss_frame_generation")) {
 				int dlss_g_mode = int(ProjectSettings::get_singleton()->get_setting("rendering/anti_aliasing/dlss_frame_generation"));
 				if (sl_mgr->get_dlss_g_mode() != dlss_g_mode) {

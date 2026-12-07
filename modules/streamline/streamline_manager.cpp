@@ -64,6 +64,7 @@ void StreamlineManager::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_reflex_marker", "marker"), &StreamlineManager::set_reflex_marker);
 	ClassDB::bind_method(D_METHOD("apply_dlss_g_mode", "mode", "viewport_id"), &StreamlineManager::apply_dlss_g_mode, DEFVAL(0));
 	ClassDB::bind_method(D_METHOD("get_dlss_g_mode"), &StreamlineManager::get_dlss_g_mode);
+	ClassDB::bind_method(D_METHOD("get_dlss_g_status", "viewport_id"), &StreamlineManager::get_dlss_g_status, DEFVAL(0));
 }
 
 String StreamlineManager::get_sdk_version() const {
@@ -436,10 +437,13 @@ bool StreamlineManager::evaluate_dlss(const DLSSDispatchParams &p_params) {
 	auto p_eval = reinterpret_cast<PFun_slEvaluateFeature *>(fn_slEvaluateFeature);
 	auto p_set_dlss = reinterpret_cast<PFun_slDLSSSetOptions *>(fn_slDLSSSetOptions);
 
-	uint32_t current_frame = ++frame_counter;
-	sl::FrameToken *frame_token = nullptr;
-	if (p_get_token(frame_token, &current_frame) != sl::Result::eOk || frame_token == nullptr) {
-		return false;
+	sl::FrameToken *frame_token = static_cast<sl::FrameToken *>(current_frame_token);
+	if (frame_token == nullptr) {
+		uint32_t current_frame = ++frame_counter;
+		if (p_get_token(frame_token, &current_frame) != sl::Result::eOk || frame_token == nullptr) {
+			return false;
+		}
+		current_frame_token = frame_token;
 	}
 
 	// Optional Reflex / PCL render-submit markers when supported & enabled.
@@ -616,14 +620,29 @@ void StreamlineManager::apply_reflex_mode(int p_mode) {
 	p_set_reflex(opts);
 }
 
+void StreamlineManager::begin_frame() {
+	if (!is_available() || !fn_slGetNewFrameToken) {
+		return;
+	}
+	auto p_get_token = reinterpret_cast<PFun_slGetNewFrameToken *>(fn_slGetNewFrameToken);
+	uint32_t current_frame = ++frame_counter;
+	sl::FrameToken *token = nullptr;
+	if (p_get_token(token, &current_frame) == sl::Result::eOk && token != nullptr) {
+		current_frame_token = token;
+	}
+}
+
 void StreamlineManager::reflex_sleep() {
 	if (active_reflex_mode <= 0 || !is_reflex_supported() || !fn_slReflexSleep || !fn_slGetNewFrameToken) {
 		return;
 	}
-	auto p_get_token = reinterpret_cast<PFun_slGetNewFrameToken *>(fn_slGetNewFrameToken);
-	auto p_sleep = reinterpret_cast<PFun_slReflexSleep *>(fn_slReflexSleep);
-	sl::FrameToken *token = nullptr;
-	if (p_get_token(token, &frame_counter) == sl::Result::eOk && token != nullptr) {
+	sl::FrameToken *token = static_cast<sl::FrameToken *>(current_frame_token);
+	if (token == nullptr) {
+		begin_frame();
+		token = static_cast<sl::FrameToken *>(current_frame_token);
+	}
+	if (token != nullptr) {
+		auto p_sleep = reinterpret_cast<PFun_slReflexSleep *>(fn_slReflexSleep);
 		p_sleep(*token);
 	}
 }
@@ -632,12 +651,15 @@ void StreamlineManager::set_reflex_marker(int p_marker) {
 	if (active_reflex_mode <= 0 || !pcl_supported || !fn_slPCLSetMarker || !fn_slGetNewFrameToken) {
 		return;
 	}
-	auto p_get_token = reinterpret_cast<PFun_slGetNewFrameToken *>(fn_slGetNewFrameToken);
-	auto p_pcl_marker = reinterpret_cast<PFun_slPCLSetMarker *>(fn_slPCLSetMarker);
-	sl::FrameToken *token = nullptr;
-	if (p_get_token(token, &frame_counter) != sl::Result::eOk || token == nullptr) {
+	sl::FrameToken *token = static_cast<sl::FrameToken *>(current_frame_token);
+	if (token == nullptr) {
+		begin_frame();
+		token = static_cast<sl::FrameToken *>(current_frame_token);
+	}
+	if (token == nullptr) {
 		return;
 	}
+	auto p_pcl_marker = reinterpret_cast<PFun_slPCLSetMarker *>(fn_slPCLSetMarker);
 	sl::PCLMarker sl_marker = sl::PCLMarker::eSimulationStart;
 	switch (p_marker) {
 		case MARKER_SIMULATION_START:
@@ -717,7 +739,23 @@ void StreamlineManager::apply_dlss_g_mode(int p_mode, uint32_t p_viewport_id) {
 	sl::Result res = p_set_dlssg(vp, opts);
 	if (res != sl::Result::eOk) {
 		WARN_PRINT_ONCE(vformat("Streamline: slDLSSGSetOptions(mode=%d) returned error %d.", p_mode, int(res)));
+	} else if (p_mode > 0) {
+		print_verbose(vformat("Streamline: DLSS-G Multi Frame Generation enabled (mode=%d, numFramesToGenerate=%d, viewport=%d).",
+				p_mode, int(opts.numFramesToGenerate), int(p_viewport_id)));
 	}
+}
+
+int StreamlineManager::get_dlss_g_status(uint32_t p_viewport_id) const {
+	if (!is_dlss_g_supported() || !fn_slDLSSGGetState) {
+		return -1;
+	}
+	auto p_dlssg_state = reinterpret_cast<PFun_slDLSSGGetState *>(fn_slDLSSGGetState);
+	sl::ViewportHandle vp(p_viewport_id);
+	sl::DLSSGState state{};
+	if (p_dlssg_state(vp, state, nullptr) != sl::Result::eOk) {
+		return -1;
+	}
+	return int(state.status);
 }
 
 void StreamlineManager::free_viewport_resources(uint32_t p_viewport_id) {
