@@ -3779,7 +3779,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "rendering/anti_aliasing/amd_frame_generation", PROPERTY_HINT_ENUM, "Disabled:0,Enabled (2x):1"), 0);
 
 	// Concept Engine — Easy-to-find Basic NVIDIA & 3D Performance Settings (no Advanced toggle needed).
-	GLOBAL_DEF_BASIC("rendering/nvidia/auto_enable_dlss", true);
+	GLOBAL_DEF_BASIC("rendering/nvidia/auto_enable_dlss", false);
 
 	// Concept Engine — 3D GPU Performance Optimizations (100% stock 4.8 round-trip safe).
 	GLOBAL_DEF_BASIC("rendering/vrs/dynamic_vrs", false);

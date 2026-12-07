@@ -182,7 +182,7 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 					Math::is_equal_approx(scaling_3d_scale, 1.0f) &&
 					OS::get_singleton()->get_current_rendering_method() == "forward_plus" &&
 					ProjectSettings::get_singleton() &&
-					bool(ProjectSettings::get_singleton()->get_setting("rendering/nvidia/auto_enable_dlss", true)) &&
+					bool(ProjectSettings::get_singleton()->get_setting("rendering/nvidia/auto_enable_dlss", false)) &&
 					StreamlineManager::get_singleton()->is_dlss_supported()) {
 				scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_DLSS;
 				scaling_3d_scale = 0.67f;
