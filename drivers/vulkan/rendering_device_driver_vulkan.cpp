@@ -36,6 +36,10 @@
 #include "core/templates/fixed_vector.h"
 #include "drivers/vulkan/vulkan_hooks.h"
 
+#ifdef STREAMLINE_ENABLED
+#include "modules/streamline/streamline_manager.h"
+#endif
+
 #include <thirdparty/misc/smolv.h>
 
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
@@ -628,6 +632,15 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	}
 
 	_register_requested_device_extension(VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME, false);
+
+#ifdef STREAMLINE_ENABLED
+	for (const String &ext : StreamlineManager::get_singleton()->get_required_vulkan_device_extensions()) {
+		CharString ext_cs = ext.utf8();
+		if (!requested_device_extensions.has(ext_cs)) {
+			_register_requested_device_extension(ext_cs, false);
+		}
+	}
+#endif
 
 	uint32_t device_extension_count = 0;
 	VkResult err = vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &device_extension_count, nullptr);
@@ -1544,6 +1557,29 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 			vkGetDeviceQueue(vk_device, i, j, &queue_families[i][j].queue);
 		}
 	}
+
+#ifdef STREAMLINE_ENABLED
+	{
+		uint32_t gfx_family = 0;
+		uint32_t comp_family = 0;
+		bool found_gfx = false;
+		bool found_comp = false;
+		for (uint32_t i = 0; i < queue_family_properties.size(); i++) {
+			if (!found_gfx && (queue_family_properties[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && !queue_families[i].is_empty()) {
+				gfx_family = i;
+				found_gfx = true;
+			}
+			if (!found_comp && (queue_family_properties[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && !queue_families[i].is_empty()) {
+				comp_family = i;
+				found_comp = true;
+			}
+		}
+		if (!found_comp) {
+			comp_family = gfx_family;
+		}
+		context_driver->streamline_post_device_init(physical_device, vk_device, gfx_family, 0, comp_family, 0);
+	}
+#endif
 
 	const RenderingContextDriverVulkan::Functions &functions = context_driver->functions_get();
 	if (functions.GetDeviceProcAddr != nullptr) {

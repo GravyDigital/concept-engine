@@ -180,6 +180,10 @@ public:
 	bool queue_family_supports_present(VkPhysicalDevice p_physical_device, uint32_t p_queue_family_index, SurfaceID p_surface) const;
 	const Functions &functions_get() const;
 
+#ifdef STREAMLINE_ENABLED
+	void streamline_post_device_init(VkPhysicalDevice p_physical_device, VkDevice p_device, uint32_t p_graphics_family, uint32_t p_graphics_index, uint32_t p_compute_family, uint32_t p_compute_index) const;
+#endif
+
 	static VkAllocationCallbacks *get_allocation_callbacks(VkObjectType p_type);
 
 #if defined(VK_TRACK_DRIVER_MEMORY) || defined(VK_TRACK_DEVICE_MEMORY)

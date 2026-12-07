@@ -38,6 +38,10 @@
 #include "drivers/vulkan/rendering_device_driver_vulkan.h"
 #include "drivers/vulkan/vulkan_hooks.h"
 
+#ifdef STREAMLINE_ENABLED
+#include "modules/streamline/streamline_manager.h"
+#endif
+
 #ifndef DEV_ENABLED
 #include "core/os/os.h"
 #endif
@@ -459,6 +463,17 @@ Error RenderingContextDriverVulkan::_initialize_instance_extensions() {
 	if (want_debug_utils) {
 		_register_requested_instance_extension(VK_EXT_DEBUG_UTILS_EXTENSION_NAME, false);
 	}
+
+#ifdef STREAMLINE_ENABLED
+	if (StreamlineManager::get_singleton()->pre_vulkan_init()) {
+		for (const String &ext : StreamlineManager::get_singleton()->get_required_vulkan_instance_extensions()) {
+			CharString ext_cs = ext.utf8();
+			if (!requested_instance_extensions.has(ext_cs)) {
+				_register_requested_instance_extension(ext_cs, false);
+			}
+		}
+	}
+#endif
 
 	// Load instance extensions that are available.
 	uint32_t instance_extension_count = 0;
@@ -1093,5 +1108,18 @@ bool RenderingContextDriverVulkan::queue_family_supports_present(VkPhysicalDevic
 const RenderingContextDriverVulkan::Functions &RenderingContextDriverVulkan::functions_get() const {
 	return functions;
 }
+
+#ifdef STREAMLINE_ENABLED
+void RenderingContextDriverVulkan::streamline_post_device_init(VkPhysicalDevice p_physical_device, VkDevice p_device, uint32_t p_graphics_family, uint32_t p_graphics_index, uint32_t p_compute_family, uint32_t p_compute_index) const {
+	StreamlineManager::get_singleton()->post_vulkan_device_init(
+			(void *)instance,
+			(void *)p_physical_device,
+			(void *)p_device,
+			p_graphics_family,
+			p_graphics_index,
+			p_compute_family,
+			p_compute_index);
+}
+#endif
 
 #endif // VULKAN_ENABLED
