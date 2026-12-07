@@ -30,6 +30,10 @@
 
 #include "rendering_server_default.h"
 
+#ifdef STREAMLINE_ENABLED
+#include "modules/streamline/streamline_manager.h"
+#endif
+
 #include "core/object/callable_mp.h"
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
@@ -112,7 +116,17 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 	RSG::canvas_render->update();
 
 	GodotProfileZoneGrouped(_profile_zone, "rasterizer->end_frame");
+#ifdef STREAMLINE_ENABLED
+	if (p_swap_buffers && StreamlineManager::get_singleton()->get_reflex_mode() > 0) {
+		StreamlineManager::get_singleton()->set_reflex_marker(StreamlineManager::MARKER_PRESENT_START);
+	}
+#endif
 	RSG::rasterizer->end_frame(p_swap_buffers);
+#ifdef STREAMLINE_ENABLED
+	if (p_swap_buffers && StreamlineManager::get_singleton()->get_reflex_mode() > 0) {
+		StreamlineManager::get_singleton()->set_reflex_marker(StreamlineManager::MARKER_PRESENT_END);
+	}
+#endif
 
 #ifndef XR_DISABLED
 	if (xr_server != nullptr) {

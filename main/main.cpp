@@ -30,6 +30,15 @@
 
 #include "main.h"
 
+#ifdef STREAMLINE_ENABLED
+#include "modules/streamline/streamline_manager.h"
+#endif
+
+#ifdef AGENT_BRIDGE_ENABLED
+#include "modules/agent_bridge/agent_bridge.h"
+static bool validate_only_mode = false;
+#endif
+
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/core_globals.h"
@@ -1762,6 +1771,23 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 				OS::get_singleton()->print("Missing number of iterations, aborting.\n");
 				goto error;
 			}
+#ifdef AGENT_BRIDGE_ENABLED
+		} else if (arg == "--structured-logs") {
+			OS::get_singleton()->add_logger(memnew(StructuredJSONLogger));
+		} else if (arg == "--validate-only") {
+			validate_only_mode = true;
+			display_driver = "headless";
+			audio_driver = "Dummy";
+		} else if (arg == "--agent-bridge") {
+			AgentBridgeServer::set_cli_enabled(true);
+		} else if (arg == "--agent-port") {
+			if (N) {
+				AgentBridgeServer::set_cli_port(N->get().to_int());
+				N = N->next();
+			}
+		} else if (arg.begins_with("--agent-port=")) {
+			AgentBridgeServer::set_cli_port(arg.substr(13).to_int());
+#endif
 		} else if (arg.ends_with("project.godot")) {
 #if defined(OVERRIDE_PATH_ENABLED)
 			String path;
@@ -4059,12 +4085,23 @@ int Main::start() {
 
 	ERR_FAIL_COND_V(!_start_success, EXIT_FAILURE);
 
+#ifdef AGENT_BRIDGE_ENABLED
+	if (validate_only_mode) {
+		int vcode = AgentBridgeValidator::run_validate_only();
+		OS::get_singleton()->set_exit_code(vcode);
+		return EXIT_SUCCESS;
+	}
+#endif
+
 	bool has_icon = false;
 	String positional_arg;
 	String game_path;
 	String script;
 	String main_loop_type;
 	bool check_only = false;
+#ifdef AGENT_BRIDGE_ENABLED
+	bool validate_only = false;
+#endif
 
 #ifdef TOOLS_ENABLED
 	String doc_tool_path;
@@ -4095,6 +4132,10 @@ int Main::start() {
 		// Designed to override and pass arguments to the unit test handler.
 		if (E->get() == "--check-only") {
 			check_only = true;
+#ifdef AGENT_BRIDGE_ENABLED
+		} else if (E->get() == "--validate-only") {
+			validate_only = true;
+#endif
 #ifdef TOOLS_ENABLED
 		} else if (E->get() == "--no-docbase") {
 			gen_flags.set_flag(DocTools::GENERATE_FLAG_SKIP_BASIC_TYPES);
@@ -4968,6 +5009,22 @@ bool Main::iteration() {
 	GodotProfileZone("Main::iteration");
 	GodotProfileZoneGroupedFirst(_profile_zone, "prepare");
 	iterating++;
+
+#ifdef STREAMLINE_ENABLED
+	if (ProjectSettings::get_singleton() && ProjectSettings::get_singleton()->has_setting("rendering/anti_aliasing/reflex_mode")) {
+		int reflex_mode = int(ProjectSettings::get_singleton()->get_setting("rendering/anti_aliasing/reflex_mode"));
+		if (reflex_mode > 0 || StreamlineManager::get_singleton()->get_reflex_mode() > 0) {
+			StreamlineManager *sl_mgr = StreamlineManager::get_singleton();
+			if (sl_mgr->get_reflex_mode() != reflex_mode) {
+				sl_mgr->apply_reflex_mode(reflex_mode);
+			}
+			if (reflex_mode > 0) {
+				sl_mgr->reflex_sleep();
+				sl_mgr->set_reflex_marker(StreamlineManager::MARKER_SIMULATION_START);
+			}
+		}
+	}
+#endif
 
 	const uint64_t ticks = OS::get_singleton()->get_ticks_usec();
 	Engine::get_singleton()->_frame_ticks = ticks;

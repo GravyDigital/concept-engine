@@ -54,6 +54,10 @@ void StreamlineManager::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_reflex_supported"), &StreamlineManager::is_reflex_supported);
 	ClassDB::bind_method(D_METHOD("get_dlss_g_max_frames_to_generate"), &StreamlineManager::get_dlss_g_max_frames_to_generate);
 	ClassDB::bind_method(D_METHOD("get_sdk_version"), &StreamlineManager::get_sdk_version);
+	ClassDB::bind_method(D_METHOD("apply_reflex_mode", "mode"), &StreamlineManager::apply_reflex_mode);
+	ClassDB::bind_method(D_METHOD("get_reflex_mode"), &StreamlineManager::get_reflex_mode);
+	ClassDB::bind_method(D_METHOD("reflex_sleep"), &StreamlineManager::reflex_sleep);
+	ClassDB::bind_method(D_METHOD("set_reflex_marker", "marker"), &StreamlineManager::set_reflex_marker);
 }
 
 String StreamlineManager::get_sdk_version() const {
@@ -549,6 +553,77 @@ bool StreamlineManager::evaluate_dlss(const DLSSDispatchParams &p_params) {
 		return false;
 	}
 	return true;
+}
+
+void StreamlineManager::apply_reflex_mode(int p_mode) {
+	p_mode = CLAMP(p_mode, 0, 2);
+	if (p_mode == active_reflex_mode && p_mode == 0) {
+		return;
+	}
+	active_reflex_mode = p_mode;
+	if (!is_reflex_supported() || !fn_slReflexSetOptions) {
+		return;
+	}
+	auto p_set_reflex = reinterpret_cast<PFun_slReflexSetOptions *>(fn_slReflexSetOptions);
+	sl::ReflexOptions opts{};
+	if (p_mode == 1) {
+		opts.mode = sl::ReflexMode::eLowLatency;
+	} else if (p_mode == 2) {
+		opts.mode = sl::ReflexMode::eLowLatencyWithBoost;
+	} else {
+		opts.mode = sl::ReflexMode::eOff;
+	}
+	opts.frameLimitUs = 0;
+	opts.useMarkersToOptimize = false;
+	p_set_reflex(opts);
+}
+
+void StreamlineManager::reflex_sleep() {
+	if (active_reflex_mode <= 0 || !is_reflex_supported() || !fn_slReflexSleep || !fn_slGetNewFrameToken) {
+		return;
+	}
+	auto p_get_token = reinterpret_cast<PFun_slGetNewFrameToken *>(fn_slGetNewFrameToken);
+	auto p_sleep = reinterpret_cast<PFun_slReflexSleep *>(fn_slReflexSleep);
+	sl::FrameToken *token = nullptr;
+	if (p_get_token(token, &frame_counter) == sl::Result::eOk && token != nullptr) {
+		p_sleep(*token);
+	}
+}
+
+void StreamlineManager::set_reflex_marker(int p_marker) {
+	if (active_reflex_mode <= 0 || !pcl_supported || !fn_slPCLSetMarker || !fn_slGetNewFrameToken) {
+		return;
+	}
+	auto p_get_token = reinterpret_cast<PFun_slGetNewFrameToken *>(fn_slGetNewFrameToken);
+	auto p_pcl_marker = reinterpret_cast<PFun_slPCLSetMarker *>(fn_slPCLSetMarker);
+	sl::FrameToken *token = nullptr;
+	if (p_get_token(token, &frame_counter) != sl::Result::eOk || token == nullptr) {
+		return;
+	}
+	sl::PCLMarker sl_marker = sl::PCLMarker::eSimulationStart;
+	switch (p_marker) {
+		case MARKER_SIMULATION_START:
+			sl_marker = sl::PCLMarker::eSimulationStart;
+			break;
+		case MARKER_SIMULATION_END:
+			sl_marker = sl::PCLMarker::eSimulationEnd;
+			break;
+		case MARKER_RENDERSUBMIT_START:
+			sl_marker = sl::PCLMarker::eRenderSubmitStart;
+			break;
+		case MARKER_RENDERSUBMIT_END:
+			sl_marker = sl::PCLMarker::eRenderSubmitEnd;
+			break;
+		case MARKER_PRESENT_START:
+			sl_marker = sl::PCLMarker::ePresentStart;
+			break;
+		case MARKER_PRESENT_END:
+			sl_marker = sl::PCLMarker::ePresentEnd;
+			break;
+		default:
+			return;
+	}
+	p_pcl_marker(sl_marker, *token);
 }
 
 void StreamlineManager::free_viewport_resources(uint32_t p_viewport_id) {

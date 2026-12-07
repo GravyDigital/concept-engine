@@ -183,6 +183,12 @@ opts.Add(
         "lto", "Link-time optimization (production builds)", "none", ["none", "auto", "thin", "full"], ignorecase=2
     )
 )
+opts.Add(
+    EnumVariable(
+        "pgo", "Profile-guided optimization (production builds)", "none", ["none", "generate", "use"], ignorecase=2
+    )
+)
+opts.Add(BoolVariable("use_mimalloc", "Use Microsoft mimalloc allocator for core Memory static allocations", False))
 opts.Add(BoolVariable("production", "Set defaults to build Godot for use in production", False))
 opts.Add(BoolVariable("threads", "Enable threading support", True))
 

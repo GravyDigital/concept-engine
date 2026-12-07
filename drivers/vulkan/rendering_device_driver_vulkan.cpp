@@ -3220,6 +3220,24 @@ void RenderingDeviceDriverVulkan::semaphore_free(SemaphoreID p_semaphore) {
 // ----- QUEUE FAMILY -----
 
 RDD::CommandQueueFamilyID RenderingDeviceDriverVulkan::command_queue_family_get(BitField<CommandQueueFamilyBits> p_cmd_queue_family_bits, RenderingContextDriver::SurfaceID p_surface) {
+	// Dedicated Vulkan DMA transfer queue prioritization:
+	// When only TRANSFER is requested (no graphics/compute/present), prefer a dedicated DMA transfer-only queue family
+	// so asynchronous buffer/texture uploads never stall the main graphics queue (falling back to graphics if none exists).
+	const bool wants_dedicated_transfer = (p_surface == 0) &&
+			(p_cmd_queue_family_bits == COMMAND_QUEUE_FAMILY_TRANSFER_BIT);
+	if (wants_dedicated_transfer) {
+		for (uint32_t i = 0; i < queue_family_properties.size(); i++) {
+			if (queue_families[i].is_empty()) {
+				continue;
+			}
+			const VkQueueFlags flags = queue_family_properties[i].queueFlags;
+			if ((flags & VK_QUEUE_TRANSFER_BIT) && !(flags & VK_QUEUE_GRAPHICS_BIT) && !(flags & VK_QUEUE_COMPUTE_BIT)) {
+				print_verbose(vformat("Vulkan: Selected dedicated DMA transfer queue family #%d (flags=0x%x) for async resource streaming.", i, uint32_t(flags)));
+				return CommandQueueFamilyID(i + 1);
+			}
+		}
+	}
+
 	// Pick the queue with the least amount of bits that can fulfill the requirements.
 	VkQueueFlags picked_queue_flags = VK_QUEUE_FLAG_BITS_MAX_ENUM;
 	uint32_t picked_family_index = UINT_MAX;

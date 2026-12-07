@@ -1608,7 +1608,11 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 	p_render_data->directional_shadows.clear();
 	p_render_data->contact_shadows.clear();
 
+	const bool opt_in_contact_shadows = ProjectSettings::get_singleton() && bool(ProjectSettings::get_singleton()->get_setting("rendering/shadows/directional_shadow/contact_shadows", false));
+	const bool opt_in_cache_static_shadows = ProjectSettings::get_singleton() && bool(ProjectSettings::get_singleton()->get_setting("rendering/shadows/directional_shadow/cache_static_casters", false));
+
 	float lod_distance_multiplier = p_render_data->scene_data->cam_projection.get_lod_multiplier();
+	bool skip_directional_shadow_redraw = false;
 	{
 		for (int i = 0; i < p_render_data->render_shadow_count; i++) {
 			RID li = p_render_data->render_shadows[i].light;
@@ -1618,8 +1622,8 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 				p_render_data->directional_shadows.push_back(i);
 
 				if (rb_data.is_valid() && ss_effects) {
-					// Add contact shadows to be processed
-					if (p_render_data->render_shadows[i].pass == 0 && light_storage->light_get_allow_contact_shadows(base)) {
+					// Add contact shadows to be processed (stock per-light toggle OR opt-in global directional contact shadows).
+					if (p_render_data->render_shadows[i].pass == 0 && (opt_in_contact_shadows || light_storage->light_get_allow_contact_shadows(base))) {
 						// Contact shadows only need one pass
 						p_render_data->contact_shadows.push_back(i);
 					}
@@ -1641,16 +1645,47 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 		}
 
 		if (p_render_data->directional_shadows.size()) {
+			// Opt-in static directional shadow cascade cache: reuse cached shadow atlas when
+			// directional light transforms, cascade projections, and caster counts are unchanged.
+			if (opt_in_cache_static_shadows) {
+				static uint64_t last_dir_shadow_hash = 0;
+				static int last_dir_atlas_size = 0;
+				uint64_t h = hash_murmur3_one_32(uint32_t(p_render_data->directional_shadows.size()));
+				int atlas_size = light_storage->directional_shadow_get_size();
+				h = hash_murmur3_one_32(uint32_t(atlas_size), h);
+				for (uint32_t i = 0; i < p_render_data->directional_shadows.size(); i++) {
+					const RenderShadowData &rsd = p_render_data->render_shadows[p_render_data->directional_shadows[i]];
+					h = hash_murmur3_one_64(rsd.light.get_id(), h);
+					h = hash_murmur3_one_32(uint32_t(rsd.pass), h);
+					h = hash_murmur3_one_32(uint32_t(rsd.instances.size()), h);
+					const Transform3D &lt = light_storage->light_instance_get_shadow_transform(rsd.light, rsd.pass);
+					h = hash_murmur3_one_float(lt.origin.x, h);
+					h = hash_murmur3_one_float(lt.origin.y, h);
+					h = hash_murmur3_one_float(lt.origin.z, h);
+					h = hash_murmur3_one_float(lt.basis.rows[2].x, h);
+					h = hash_murmur3_one_float(lt.basis.rows[2].y, h);
+					h = hash_murmur3_one_float(lt.basis.rows[2].z, h);
+				}
+				if (h == last_dir_shadow_hash && atlas_size == last_dir_atlas_size && atlas_size > 0) {
+					skip_directional_shadow_redraw = true;
+				} else {
+					last_dir_shadow_hash = h;
+					last_dir_atlas_size = atlas_size;
+				}
+			}
+
 			//open the pass for directional shadows
 			light_storage->update_directional_shadow_atlas();
-			RD::get_singleton()->draw_list_begin(light_storage->direction_shadow_get_fb(), RD::DRAW_CLEAR_DEPTH, Vector<Color>(), 0.0f);
-			RD::get_singleton()->draw_list_end();
+			if (!skip_directional_shadow_redraw) {
+				RD::get_singleton()->draw_list_begin(light_storage->direction_shadow_get_fb(), RD::DRAW_CLEAR_DEPTH, Vector<Color>(), 0.0f);
+				RD::get_singleton()->draw_list_end();
+			}
 		}
 	}
 
 	// Render GI
 
-	bool render_shadows = p_render_data->directional_shadows.size() || p_render_data->shadows.size();
+	bool render_shadows = (!skip_directional_shadow_redraw && p_render_data->directional_shadows.size()) || p_render_data->shadows.size();
 	bool render_gi = rb.is_valid() && p_use_gi;
 
 	if (render_shadows && render_gi) {
@@ -1666,8 +1701,10 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 		_render_shadow_begin();
 
 		//render directional shadows
-		for (uint32_t i = 0; i < p_render_data->directional_shadows.size(); i++) {
-			_render_shadow_pass(p_render_data->render_shadows[p_render_data->directional_shadows[i]].light, p_render_data->shadow_atlas, p_render_data->render_shadows[p_render_data->directional_shadows[i]].pass, p_render_data->render_shadows[p_render_data->directional_shadows[i]].instances, lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, false, i == p_render_data->directional_shadows.size() - 1, false, p_render_data->render_info, viewport_size, p_render_data->scene_data->cam_transform);
+		if (!skip_directional_shadow_redraw) {
+			for (uint32_t i = 0; i < p_render_data->directional_shadows.size(); i++) {
+				_render_shadow_pass(p_render_data->render_shadows[p_render_data->directional_shadows[i]].light, p_render_data->shadow_atlas, p_render_data->render_shadows[p_render_data->directional_shadows[i]].pass, p_render_data->render_shadows[p_render_data->directional_shadows[i]].instances, lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, false, i == p_render_data->directional_shadows.size() - 1, false, p_render_data->render_info, viewport_size, p_render_data->scene_data->cam_transform);
+			}
 		}
 		//render positional shadows
 		for (uint32_t i = 0; i < p_render_data->shadows.size(); i++) {
@@ -1710,7 +1747,7 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 			}
 		}
 
-		if (p_use_sscs) {
+		if (p_use_sscs || (opt_in_contact_shadows && !p_render_data->contact_shadows.is_empty())) {
 			_process_sscs(rb, p_render_data->scene_data->view_projection, p_render_data->scene_data->cam_transform, p_render_data->contact_shadows, p_render_data->render_shadows, p_render_data->scene_data->taa_frame_count);
 		}
 

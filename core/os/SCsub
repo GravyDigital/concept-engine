@@ -3,4 +3,16 @@ from misc.utility.scons_hints import *
 
 Import("env")
 
-env.add_source_files(env.core_sources, "*.cpp")
+if env.get("use_mimalloc", False):
+    env_mi = env.Clone()
+    env_mi.disable_warnings()
+    env_mi.Prepend(CPPPATH=["#thirdparty/mimalloc/include", "#thirdparty/mimalloc/src"])
+    env_mi.AppendUnique(CPPDEFINES=["MI_STATIC_LIB", "MI_SKIP_COLLECT_ON_EXIT=1"])
+    env_mi.add_source_files(env.core_sources, ["#thirdparty/mimalloc/src/static.c"])
+
+    env_mem = env.Clone()
+    env_mem.Prepend(CPPPATH=["#thirdparty/mimalloc/include"])
+    env_mem.add_source_files(env.core_sources, ["memory.cpp"])
+    env.add_source_files(env.core_sources, [f for f in env.Glob("*.cpp") if f.name != "memory.cpp"])
+else:
+    env.add_source_files(env.core_sources, "*.cpp")

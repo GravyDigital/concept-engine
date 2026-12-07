@@ -3773,6 +3773,13 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/smaa_edge_detection_threshold", PROPERTY_HINT_RANGE, "0.01,0.2,0.01"), 0.05);
 
 	GLOBAL_DEF("rendering/anti_aliasing/quality/use_debanding", false);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/anti_aliasing/reflex_mode", PROPERTY_HINT_ENUM, "Disabled:0,Enabled:1,Enabled + Boost:2"), 0);
+
+	// Opt-in 3D directional shadow enhancements (all OFF by default for 100% stock compatibility).
+	GLOBAL_DEF("rendering/shadows/directional_shadow/contact_shadows", false);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/shadows/directional_shadow/contact_shadows_length", PROPERTY_HINT_RANGE, "0.01,1.0,0.01"), 0.15f);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/shadows/directional_shadow/contact_shadows_bias", PROPERTY_HINT_RANGE, "0.0001,0.05,0.0001"), 0.005f);
+	GLOBAL_DEF("rendering/shadows/directional_shadow/cache_static_casters", false);
 
 	{
 		String mode_hints;

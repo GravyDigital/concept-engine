@@ -69,6 +69,7 @@ private:
 
 	uint32_t dlss_g_max_frames_to_generate = 0;
 	uint32_t frame_counter = 0;
+	int active_reflex_mode = 0;
 
 	Vector<String> required_vk_instance_extensions;
 	Vector<String> required_vk_device_extensions;
@@ -136,9 +137,24 @@ public:
 	int get_dlss_g_max_frames_to_generate() const { return int(dlss_g_max_frames_to_generate); }
 	String get_sdk_version() const;
 
+	enum ReflexMarker {
+		MARKER_SIMULATION_START = 0,
+		MARKER_SIMULATION_END = 1,
+		MARKER_RENDERSUBMIT_START = 2,
+		MARKER_RENDERSUBMIT_END = 3,
+		MARKER_PRESENT_START = 4,
+		MARKER_PRESENT_END = 5,
+	};
+
 	// DLSS 4.5 evaluation hook called by RendererSceneRenderRD before tone mapping.
 	bool evaluate_dlss(const DLSSDispatchParams &p_params);
 	void free_viewport_resources(uint32_t p_viewport_id);
+
+	// Opt-in NVIDIA Reflex Low-Latency mode & PCL markers (default OFF).
+	void apply_reflex_mode(int p_mode);
+	int get_reflex_mode() const { return active_reflex_mode; }
+	void reflex_sleep();
+	void set_reflex_marker(int p_marker);
 
 	StreamlineManager();
 	~StreamlineManager();
