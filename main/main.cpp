@@ -2344,6 +2344,17 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 	GLOBAL_DEF("debug/file_logging/enable_file_logging.pc", true);
 	GLOBAL_DEF("debug/file_logging/log_path", "user://logs/godot.log");
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "debug/file_logging/max_log_files", PROPERTY_HINT_RANGE, "0,20,1,or_greater"), 5);
+	GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "debug/file_logging/max_error_log_files", PROPERTY_HINT_RANGE, "1,50,1,or_greater"), 10);
+	GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "debug/file_logging/error_log_retention_days", PROPERTY_HINT_RANGE, "1,90,1,or_greater"), 7);
+
+	// Always attach Concept Engine's auto-cleaning error logger (lazy creation: 0 files on clean runs;
+	// auto-prunes by age, max count, and clears stale logs when a session completes with 0 errors).
+	if (FileAccess::get_create_func(FileAccess::ACCESS_USERDATA) && !project_manager) {
+		const String err_log_dir = String(GLOBAL_GET("debug/file_logging/log_path")).get_base_dir();
+		const int max_err_files = int(GLOBAL_GET("debug/file_logging/max_error_log_files"));
+		const int err_retention_days = int(GLOBAL_GET("debug/file_logging/error_log_retention_days"));
+		OS::get_singleton()->add_logger(memnew(ConceptErrorLogger(err_log_dir, max_err_files, err_retention_days)));
+	}
 
 	// If `--log-file` is used to override the log path, allow creating logs for the project manager or editor
 	// and even if file logging is disabled in the Project Settings.
@@ -5011,16 +5022,30 @@ bool Main::iteration() {
 	iterating++;
 
 #ifdef STREAMLINE_ENABLED
-	if (ProjectSettings::get_singleton() && ProjectSettings::get_singleton()->has_setting("rendering/anti_aliasing/reflex_mode")) {
-		int reflex_mode = int(ProjectSettings::get_singleton()->get_setting("rendering/anti_aliasing/reflex_mode"));
-		if (reflex_mode > 0 || StreamlineManager::get_singleton()->get_reflex_mode() > 0) {
-			StreamlineManager *sl_mgr = StreamlineManager::get_singleton();
-			if (sl_mgr->get_reflex_mode() != reflex_mode) {
-				sl_mgr->apply_reflex_mode(reflex_mode);
+	if (ProjectSettings::get_singleton()) {
+		StreamlineManager *sl_mgr = StreamlineManager::get_singleton();
+		if (sl_mgr != nullptr) {
+			if (ProjectSettings::get_singleton()->has_setting("rendering/anti_aliasing/dlss_frame_generation")) {
+				int dlss_g_mode = int(ProjectSettings::get_singleton()->get_setting("rendering/anti_aliasing/dlss_frame_generation"));
+				if (sl_mgr->get_dlss_g_mode() != dlss_g_mode) {
+					sl_mgr->apply_dlss_g_mode(dlss_g_mode);
+				}
 			}
-			if (reflex_mode > 0) {
-				sl_mgr->reflex_sleep();
-				sl_mgr->set_reflex_marker(StreamlineManager::MARKER_SIMULATION_START);
+			if (ProjectSettings::get_singleton()->has_setting("rendering/anti_aliasing/reflex_mode")) {
+				int reflex_mode = int(ProjectSettings::get_singleton()->get_setting("rendering/anti_aliasing/reflex_mode"));
+				// Keep Reflex at least Enabled when DLSS-G is active.
+				if (sl_mgr->get_dlss_g_mode() > 0 && reflex_mode == 0) {
+					reflex_mode = 1;
+				}
+				if (reflex_mode > 0 || sl_mgr->get_reflex_mode() > 0) {
+					if (sl_mgr->get_reflex_mode() != reflex_mode) {
+						sl_mgr->apply_reflex_mode(reflex_mode);
+					}
+					if (reflex_mode > 0) {
+						sl_mgr->reflex_sleep();
+						sl_mgr->set_reflex_marker(StreamlineManager::MARKER_SIMULATION_START);
+					}
+				}
 			}
 		}
 	}

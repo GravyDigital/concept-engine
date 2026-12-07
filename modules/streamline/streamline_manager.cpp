@@ -5,6 +5,10 @@
 #include "core/os/os.h"
 #include "core/string/print_string.h"
 
+#ifdef FIDELITYFX_ENABLED
+#include "modules/fidelityfx/fidelityfx_manager.h"
+#endif
+
 #ifdef WINDOWS_ENABLED
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -58,6 +62,8 @@ void StreamlineManager::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_reflex_mode"), &StreamlineManager::get_reflex_mode);
 	ClassDB::bind_method(D_METHOD("reflex_sleep"), &StreamlineManager::reflex_sleep);
 	ClassDB::bind_method(D_METHOD("set_reflex_marker", "marker"), &StreamlineManager::set_reflex_marker);
+	ClassDB::bind_method(D_METHOD("apply_dlss_g_mode", "mode", "viewport_id"), &StreamlineManager::apply_dlss_g_mode, DEFVAL(0));
+	ClassDB::bind_method(D_METHOD("get_dlss_g_mode"), &StreamlineManager::get_dlss_g_mode);
 }
 
 String StreamlineManager::get_sdk_version() const {
@@ -86,14 +92,15 @@ static void _sl_log_callback(sl::LogType p_type, const char *p_msg) {
 }
 
 static sl::float4x4 _projection_to_sl_row_major(const Projection &p_proj) {
-	// Godot Projection::columns[col][row] is column-major; Streamline expects row-major float4x4.
+	// Godot Projection stores columns[col][row] for column-vector multiplication (M * v).
+	// Streamline expects row-vector multiplication (v * M_sl), so M_sl = M^T -> row[c] = columns[c].
 	sl::float4x4 out;
-	for (int r = 0; r < 4; r++) {
-		out.row[r] = sl::float4(
-				p_proj.columns[0][r],
-				p_proj.columns[1][r],
-				p_proj.columns[2][r],
-				p_proj.columns[3][r]);
+	for (int c = 0; c < 4; c++) {
+		out.row[c] = sl::float4(
+				p_proj.columns[c][0],
+				p_proj.columns[c][1],
+				p_proj.columns[c][2],
+				p_proj.columns[c][3]);
 	}
 	return out;
 }
@@ -132,6 +139,7 @@ bool StreamlineManager::_load_interposer_dll() {
 	fn_slGetNewFrameToken = (void *)GetProcAddress(mod, "slGetNewFrameToken");
 	fn_slEvaluateFeature = (void *)GetProcAddress(mod, "slEvaluateFeature");
 	fn_slFreeResources = (void *)GetProcAddress(mod, "slFreeResources");
+	fn_vkGetInstanceProcAddr = (void *)GetProcAddress(mod, "vkGetInstanceProcAddr");
 
 	if (!fn_slInit || !fn_slShutdown || !fn_slSetVulkanInfo || !fn_slIsFeatureSupported ||
 			!fn_slGetFeatureRequirements || !fn_slGetFeatureFunction || !fn_slSetConstants ||
@@ -212,9 +220,11 @@ bool StreamlineManager::pre_vulkan_init() {
 	pref.logLevel = OS::get_singleton()->is_stdout_verbose() ? sl::LogLevel::eDefault : sl::LogLevel::eOff;
 	pref.logMessageCallback = _sl_log_callback;
 	pref.flags = sl::PreferenceFlags::eDisableCLStateTracking |
-			sl::PreferenceFlags::eUseManualHooking |
 			sl::PreferenceFlags::eUseFrameBasedResourceTagging |
 			sl::PreferenceFlags::eAllowOTA;
+	if (fn_vkGetInstanceProcAddr == nullptr) {
+		pref.flags |= sl::PreferenceFlags::eUseManualHooking;
+	}
 	pref.applicationId = 231313132;
 	pref.engine = sl::EngineType::eCustom;
 	pref.engineVersion = "4.8.rc2";
@@ -318,25 +328,30 @@ bool StreamlineManager::post_vulkan_device_init(
 		return false;
 	}
 
-	auto p_set_vk = reinterpret_cast<PFun_slSetVulkanInfo *>(fn_slSetVulkanInfo);
-	sl::VulkanInfo vk_info{};
-	vk_info.device = static_cast<VkDevice>(p_vk_device);
-	vk_info.instance = static_cast<VkInstance>(p_vk_instance);
-	vk_info.physicalDevice = static_cast<VkPhysicalDevice>(p_vk_physical_device);
-	vk_info.graphicsQueueFamily = p_graphics_queue_family;
-	vk_info.graphicsQueueIndex = p_graphics_queue_index;
-	vk_info.computeQueueFamily = p_compute_queue_family;
-	vk_info.computeQueueIndex = p_compute_queue_index;
+	// When Volk is initialized via sl.interposer.dll's vkGetInstanceProcAddr (automatic hooking),
+	// Streamline already intercepts vkCreateDevice and binds all Vulkan plugins automatically.
+	// Only call slSetVulkanInfo when falling back to manual hooking.
+	if (fn_vkGetInstanceProcAddr == nullptr) {
+		auto p_set_vk = reinterpret_cast<PFun_slSetVulkanInfo *>(fn_slSetVulkanInfo);
+		sl::VulkanInfo vk_info{};
+		vk_info.device = static_cast<VkDevice>(p_vk_device);
+		vk_info.instance = static_cast<VkInstance>(p_vk_instance);
+		vk_info.physicalDevice = static_cast<VkPhysicalDevice>(p_vk_physical_device);
+		vk_info.graphicsQueueFamily = p_graphics_queue_family;
+		vk_info.graphicsQueueIndex = p_graphics_queue_index;
+		vk_info.computeQueueFamily = p_compute_queue_family;
+		vk_info.computeQueueIndex = p_compute_queue_index;
 
-	sl::Result res = p_set_vk(vk_info);
-	if (res != sl::Result::eOk) {
-		print_verbose(vformat("Streamline: slSetVulkanInfo failed with code %d; disabling Streamline.", int(res)));
-		dlss_supported = false;
-		dlss_rr_supported = false;
-		dlss_g_supported = false;
-		reflex_supported = false;
-		pcl_supported = false;
-		return false;
+		sl::Result res = p_set_vk(vk_info);
+		if (res != sl::Result::eOk) {
+			print_verbose(vformat("Streamline: slSetVulkanInfo failed with code %d; disabling Streamline.", int(res)));
+			dlss_supported = false;
+			dlss_rr_supported = false;
+			dlss_g_supported = false;
+			reflex_supported = false;
+			pcl_supported = false;
+			return false;
+		}
 	}
 
 	vulkan_bound = true;
@@ -438,7 +453,8 @@ bool StreamlineManager::evaluate_dlss(const DLSSDispatchParams &p_params) {
 	// 1. Common constants (camera matrices, jitter, reverse-Z depth, motion vector scale).
 	sl::Constants consts{};
 	Projection correction;
-	correction.set_depth_correction(true, true, false);
+	// Vulkan reverse-Z depth buffer is in [0, 1] (remap_z = true, flip_y = true, reverse_z = true).
+	correction.set_depth_correction(true, true, true);
 	const Projection cur_proj = correction * p_params.cam_projection;
 	const Projection prev_proj = correction * p_params.prev_cam_projection;
 	const Projection clip_to_prev_clip = prev_proj * p_params.prev_cam_transform.affine_inverse() * p_params.cam_transform * cur_proj.inverse();
@@ -448,8 +464,10 @@ bool StreamlineManager::evaluate_dlss(const DLSSDispatchParams &p_params) {
 	consts.clipToPrevClip = _projection_to_sl_row_major(clip_to_prev_clip);
 	consts.prevClipToClip = _projection_to_sl_row_major(clip_to_prev_clip.inverse());
 
-	consts.jitterOffset = sl::float2(p_params.jitter_pixels.x, p_params.jitter_pixels.y);
-	// Godot velocity buffer stores UV-space motion vectors in [-1, 1] (already normalized to screen space).
+	// Godot shifts clip space by +taa_jitter (+jitter_pixels on screen); Streamline / NGX DLSS
+	// uses the opposite sign convention (-jitter_pixels) to un-jitter samples without vibration.
+	consts.jitterOffset = sl::float2(-p_params.jitter_pixels.x, -p_params.jitter_pixels.y);
+	// Godot velocity buffer stores UV-space motion vectors (prev_uv - curr_uv) in [-1, 1].
 	consts.mvecScale = sl::float2(1.0f, 1.0f);
 	consts.cameraPinholeOffset = sl::float2(0.0f, 0.0f);
 
@@ -535,12 +553,17 @@ bool StreamlineManager::evaluate_dlss(const DLSSDispatchParams &p_params) {
 	sl::Resource exposure_res = _make_sl_vk_resource(p_params.exposure);
 	sl::Resource reactive_res = _make_sl_vk_resource(p_params.reactive);
 
-	sl::ResourceTag tags[6];
+	sl::ResourceTag tags[7];
 	uint32_t tag_count = 0;
 	tags[tag_count++] = sl::ResourceTag(&color_in_res, sl::kBufferTypeScalingInputColor, sl::ResourceLifecycle::eValidUntilEvaluate, &render_extent);
 	tags[tag_count++] = sl::ResourceTag(&color_out_res, sl::kBufferTypeScalingOutputColor, sl::ResourceLifecycle::eValidUntilEvaluate, &output_extent);
 	tags[tag_count++] = sl::ResourceTag(&depth_res, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilEvaluate, &render_extent);
 	tags[tag_count++] = sl::ResourceTag(&mvec_res, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilEvaluate, &render_extent);
+
+	if (active_dlss_g_mode > 0) {
+		// Tag the upscaled 3D scene buffer as HUD-less color so DLSS-G interpolates 3D cleanly without distorting HUD/UI.
+		tags[tag_count++] = sl::ResourceTag(&color_out_res, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eValidUntilPresent, &output_extent);
+	}
 
 	if (p_params.exposure.vk_image != nullptr) {
 		tags[tag_count++] = sl::ResourceTag(&exposure_res, sl::kBufferTypeExposure, sl::ResourceLifecycle::eValidUntilEvaluate);
@@ -641,6 +664,62 @@ void StreamlineManager::set_reflex_marker(int p_marker) {
 	p_pcl_marker(sl_marker, *token);
 }
 
+void StreamlineManager::apply_dlss_g_mode(int p_mode, uint32_t p_viewport_id) {
+	p_mode = CLAMP(p_mode, 0, 4);
+	if (p_mode == active_dlss_g_mode && p_mode == 0) {
+		return;
+	}
+	active_dlss_g_mode = p_mode;
+	if (!is_dlss_g_supported() || !fn_slDLSSGSetOptions) {
+		return;
+	}
+
+	// NVIDIA Streamline requires Reflex to be active whenever DLSS-G Frame Generation is enabled.
+	if (p_mode > 0) {
+#ifdef FIDELITYFX_ENABLED
+		FidelityFXManager *ffx = FidelityFXManager::get_singleton();
+		if (ffx != nullptr && ffx->get_amd_fg_mode() > 0) {
+			ffx->apply_amd_fg_mode(0);
+		}
+#endif
+		if (active_reflex_mode == 0 && is_reflex_supported()) {
+			apply_reflex_mode(1);
+		}
+	}
+
+	auto p_set_dlssg = reinterpret_cast<PFun_slDLSSGSetOptions *>(fn_slDLSSGSetOptions);
+	sl::ViewportHandle vp(p_viewport_id);
+	sl::DLSSGOptions opts{};
+	const uint32_t max_gen = dlss_g_max_frames_to_generate > 0 ? dlss_g_max_frames_to_generate : 1u;
+	switch (p_mode) {
+		case 1: // 2x (1 generated frame)
+			opts.mode = sl::DLSSGMode::eOn;
+			opts.numFramesToGenerate = MIN(1u, max_gen);
+			break;
+		case 2: // 3x (2 generated frames)
+			opts.mode = sl::DLSSGMode::eOn;
+			opts.numFramesToGenerate = MIN(2u, max_gen);
+			break;
+		case 3: // 4x (3 generated frames)
+			opts.mode = sl::DLSSGMode::eOn;
+			opts.numFramesToGenerate = MIN(3u, max_gen);
+			break;
+		case 4: // Auto
+			opts.mode = sl::DLSSGMode::eAuto;
+			opts.numFramesToGenerate = MIN(1u, max_gen);
+			break;
+		default: // Disabled
+			opts.mode = sl::DLSSGMode::eOff;
+			opts.numFramesToGenerate = 1;
+			break;
+	}
+	opts.flags = sl::DLSSGFlags::eEnableFullscreenMenuDetection;
+	sl::Result res = p_set_dlssg(vp, opts);
+	if (res != sl::Result::eOk) {
+		WARN_PRINT_ONCE(vformat("Streamline: slDLSSGSetOptions(mode=%d) returned error %d.", p_mode, int(res)));
+	}
+}
+
 void StreamlineManager::free_viewport_resources(uint32_t p_viewport_id) {
 	if (!is_available() || !fn_slFreeResources) {
 		return;
@@ -689,6 +768,8 @@ void StreamlineManager::shutdown() {
 	fn_slReflexSetOptions = nullptr;
 	fn_slReflexSleep = nullptr;
 	fn_slPCLSetMarker = nullptr;
+	fn_vkGetInstanceProcAddr = nullptr;
+	active_dlss_g_mode = 0;
 
 #ifdef WINDOWS_ENABLED
 	if (interposer_module != nullptr) {

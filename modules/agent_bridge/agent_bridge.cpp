@@ -222,6 +222,7 @@ int AgentBridgeValidator::run_validate_only() {
 	}
 
 	// 3. Validate .gd scripts via ScriptLanguage/EditorLanguage::validate (fast, no scene/asset loading).
+#ifdef TOOLS_ENABLED
 	EditorLanguage *gd_editor_lang = nullptr;
 	for (int i = 0; i < ScriptServer::get_language_count(); i++) {
 		ScriptLanguage *sl = ScriptServer::get_language(i);
@@ -252,6 +253,7 @@ int AgentBridgeValidator::run_validate_only() {
 			}
 		}
 	}
+#endif
 
 	double elapsed_ms = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	Dictionary report;

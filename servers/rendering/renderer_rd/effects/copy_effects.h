@@ -37,6 +37,7 @@
 #include "servers/rendering/renderer_rd/shaders/effects/copy_to_fb.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/cube_to_dp.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/cube_to_octmap.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/effects/motion_vector_derive.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/octmap_downsampler.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/octmap_downsampler_raster.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/octmap_filter.glsl.gen.h"
@@ -355,6 +356,20 @@ private:
 
 	} specular_merge;
 
+	// Derive invalid (-1, -1) motion vectors from depth + camera reprojection (for DLSS/DLSS-G).
+
+	struct MotionVectorDerivePushConstant {
+		float reprojection_matrix[16];
+		int32_t resolution[2];
+		float inv_resolution[2];
+	};
+
+	struct MotionVectorDerive {
+		MotionVectorDeriveShaderRD shader;
+		RID shader_version;
+		PipelineDeferredRD pipeline;
+	} motion_vector_derive;
+
 	static CopyEffects *singleton;
 
 public:
@@ -396,6 +411,7 @@ public:
 	void octmap_roughness_raster(RID p_source_rd_texture, RID p_dest_framebuffer, uint32_t p_sample_count, float p_roughness, uint32_t p_source_size, uint32_t p_dest_size, float p_border_size);
 
 	void merge_specular(RID p_dest_framebuffer, RID p_specular, RID p_base, RID p_reflection, uint32_t p_view_count);
+	void derive_invalid_motion_vectors(RID p_velocity, RID p_depth, const Projection &p_reprojection, const Size2i &p_resolution);
 };
 
 } // namespace RendererRD

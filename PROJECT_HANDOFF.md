@@ -10,6 +10,7 @@
 - **Target Platform**: Windows x86_64, Vulkan (`RendererRD`)
 - **Third-Party SDKs**:
   - **NVIDIA Streamline SDK**: `2.14.16` (`thirdparty/streamline/include/`, runtime DLLs in `bin/`)
+  - **AMD FidelityFX SDK**: `v2.4.0` — **FSR 4.1.2 / FSR 3.1.4 Upscaling + FSR 4.0.2 Frame Generation** (`thirdparty/fidelityfx/include/`, signed Vulkan DLLs in `bin/`: `amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_upscaler_vk.dll`, `amd_fidelityfx_framegeneration_vk.dll`)
   - **Microsoft mimalloc**: `3.7.2` (`thirdparty/mimalloc/`)
 - **Test Hardware**: NVIDIA GeForce RTX 5080 (Driver `621.24`), 16 logical cores, Visual Studio 2022 Community
 
@@ -83,7 +84,32 @@
   - Promoted `rendering/scaling_3d/mode`, `rendering/scaling_3d/scale`, `rendering/scaling_3d/dlss_preset`, `rendering/anti_aliasing/reflex_mode`, `rendering/shadows/directional_shadow/contact_shadows`, `rendering/shadows/directional_shadow/cache_static_casters`, and `rendering/nvidia/auto_enable_dlss` (default `true`) to `GLOBAL_DEF_BASIC` (no Advanced Settings toggle required).
   - Fixed `VkCommandBuffer` unwrapping via `RenderingDeviceDriver::command_buffer_get_native_handle()` and Streamline NGX UUID/AppID (`231313132` / `a0f57b54-1daf-4934-90ae-c4035c19df04`), enabling full RTX 5080 hardware features (`DLSS/DLAA: YES, DLSS-RR: YES, DLSS-G/MFG: YES [max gen=5], Reflex: YES, PCL: YES`) with visually verified clean DLSS 4.5 output.
 - **In-Game Video Settings (`D:\Projects\ConceptTest`)**:
-  - Added NVIDIA DLSS Quality / Balanced / Performance / Ultra Perf / DLAA, DLSS 4.5 Preset, NVIDIA Reflex (Off / On / On + Boost), Contact Shadows, and Static Shadow Cache to `Settings → Video` (`src/autoload/settings.gd`, `src/game/world_view.gd`, `src/ui/sodium/pages/settings_page.gd`), guarded with `Engine.has_singleton("StreamlineManager")` for 100% stock Godot 4.8 round-trip safety.
+  - Added **AMD FSR 3.1/4** (Quality / Balanced / Performance / Native AA), **FSR 2.2**, **NVIDIA DLSS 4.5** (Quality / Balanced / Performance / Ultra Perf / DLAA), **DLSS 4.5 Preset**, **Frame Generation** (`Off / NVIDIA 2x / 3x / 4x / Auto / AMD FSR 2x` with safe mutual exclusion), **NVIDIA Reflex** (`Off / On / On + Boost`), **Contact Shadows**, and **Static Shadow Cache** to `Settings → Video` (`src/autoload/settings.gd`, `src/game/world_view.gd`, `src/ui/sodium/pages/settings_page.gd`), guarded with `Engine.has_singleton(...)` for 100% stock Godot 4.8 round-trip safety.
+
+### 6. v3 Performance, Stability, FidelityFX FSR 3.1/4, Error Logging & Branding Upgrades
+- **DLSS 4.5 Distance Shimmering / Vibration Fixes**:
+  - Inverted `consts.jitterOffset` sign (`-jitter_pixels`) to match NVIDIA Streamline/NGX convention (preventing 2× sub-pixel jitter).
+  - Transposed `_projection_to_sl_row_major` (`row[c] = columns[c]`) so Godot column-vector matrices match Streamline's row-vector (`v * M`) convention, and switched `set_depth_correction(true, true, true)` for Vulkan `[0, 1]` reverse-Z depth.
+  - Added lightweight in-place compute pass (`servers/rendering/renderer_rd/shaders/effects/motion_vector_derive.glsl`, `CopyEffects::derive_invalid_motion_vectors`) to derive exact camera-reprojected motion vectors for Godot's `(-1, -1)` invalid-MV sentinel pixels (sky, static/unwritten pixels) before both DLSS and FSR 3.1/4.
+  - Skipped Godot's extra `-0.5` TAA MIP bias for DLSS/DLAA in `render_scene_buffers_rd.cpp` so distant textures use NVIDIA's exact `log2(scale)` MIP bias.
+- **DLSS 4.5 Multi Frame Generation (DLSS-G / MFG)**:
+  - Routed Volk through `sl.interposer.dll`'s `vkGetInstanceProcAddr` (`volkInitializeCustom`) for automatic Vulkan swapchain hooking (`vkCreateSwapchainKHR`, `vkAcquireNextImageKHR`, `vkQueuePresentKHR`).
+  - Added Basic `ProjectSettings` `rendering/anti_aliasing/dlss_frame_generation` (`Disabled [default], 2x, 3x, 4x, Auto`), `StreamlineManager::apply_dlss_g_mode()`, automatic Reflex activation when MFG is enabled, and `kBufferTypeHUDLessColor` tagging.
+- **AMD FidelityFX SDK v2.4.0 (`modules/fidelityfx/`)**:
+  - Dynamically loads `amd_fidelityfx_loader_vk.dll` (`ffxCreateContext`, `ffxDispatch`, `ffxQuery`, `ffxConfigure`, `ffxDestroyContext`) with zero static `.lib` linking.
+  - Appended `SCALING_3D_MODE_FSR3 = 8` (`VIEWPORT_SCALING_3D_MODE_FSR3 = 8`, never shifting existing `0..7` enum values) with automatic fallback to FSR 2.2 if DLLs are absent.
+  - Added `rendering/anti_aliasing/amd_frame_generation` (default `0` Disabled) with strict mutual exclusion against NVIDIA DLSS-G and swapchain conflict detection so live in-game switching between DLSS, DLAA, FSR 3.1/4, FSR 2.2, and Frame Gen never crashes.
+- **Vulkan PSO Cache Stutter Fix (`servers/rendering/rendering_device.h/.cpp`)**:
+  - Replaced global `RenderingDevice::_thread_safe_` locking in `update_pipeline_cache()` / `_save_pipeline_cache()` with a dedicated `pipeline_cache_mutex` and throttled `vkGetPipelineCacheData` queries to at most once every 2s.
+- **True Split Static / Dynamic Directional Shadow Cascade Caching (`light_storage.h/.cpp`, `render_forward_clustered.cpp`)**:
+  - Partitions directional shadow casters into static map geometry vs. dynamic objects (`skeleton.is_valid()`, moving transforms, particles); caches static-only depth into `directional_shadow.static_cache_depth` and hardware-blits (`texture_copy`) + overlays only dynamic casters on cache hits.
+- **Expanded AVX2 + FMA SIMD**:
+  - Enabled scoped `/arch:AVX2` across **Jolt Physics** (`modules/jolt_physics/SCsub` — unlocks Jolt's native AVX2/FMA/F16C/LZCNT/BMI solvers), `core/math/SCsub` (plus explicit FMA batch `Transform3D::xform` in `core/math/transform_3d.h`), `scene/3d/SCsub` (`skeleton_3d.cpp`, `node_3d.cpp`), and `servers/rendering/SCsub` (`renderer_scene_cull.cpp`, `rendering_light_culler.cpp`).
+- **Auto-Cleaning Error Logger (`ConceptErrorLogger` in `core/io/logger.h/.cpp`, `main/main.cpp`)**:
+  - Lazily writes `user://logs/concept_errors_<timestamp>.log` ONLY when errors/script errors/shader errors occur (0 files on clean runs).
+  - Auto-prunes logs older than `debug/file_logging/error_log_retention_days` (default `7`), caps count at `debug/file_logging/max_error_log_files` (default `10`), and clears stale resolved error logs when a session exits cleanly with 0 errors.
+- **Concept Engine v2 Logo**:
+  - Replaced fiery icon with tactical obsidian + bone-white + vermilion brushstroke Concept Engine logo preserving the original Godot silhouette/scale across `godot.ico`, `godot_console.ico`, `app_icon.png`, `icon.png`, `splash.png`, `Logo.svg`, `TitleBarLogo.svg`, and the Desktop shortcut.
 
 ---
 
@@ -115,5 +141,7 @@
 | **Concept Engine v2 (Parts A–D, DLSS 4.5 Quality)** | 1715×965 → 2560×1440 | `73.00` | `2.12` | `13.699` | `1,022` | Cold post-rebuild shader cache |
 | **Concept Engine v2 (Parts A–D, DLAA 1.0x)** | 2560×1440 → 2560×1440 | `80.12` | `3.91` | `12.481` | `1,122` | Trimmed + mimalloc + AVX2 + DMA |
 | **Concept Engine v2 (DLSS Quality + Reflex Boost + Contact Shadows + Shadow Cache)** | 1715×965 → 2560×1440 | **`88.35`** | **`3.75`** | **`11.319`** | **`1,237`** | **+13.7% vs. Stock** with all opt-in FX ON |
+| **Concept Engine v3 (Fixed DLSS 4.5 Quality + Split Shadow Cache + Reflex Boost + AVX2 Jolt/Math/Skeleton/Culling + PSO Fix)** | 1715×965 → 2560×1440 | **`137.34`** | **`17.35`** | **`7.281`** | **`1,923`** | **+76.7% Avg FPS / 7.1× 1% Low vs. Stock** |
+| **Concept Engine v3 (DLSS 4.5 Quality + DLSS-G 2× MFG + Opt-in FX)** | 1715×965 → 2560×1440 | **`109.64`** (~219 disp) | **`4.73`** | **`9.121`** | **`1,535`** | Verified live 2× MFG (up to 4× supported on RTX 5080) |
 
 *(Reference static-scene baseline without bots, Stock 4.8 RC 2, 2560×1440 Bilinear 1.0x: `477.62 Avg FPS`, `271.69 1% Low FPS`, `2.094 ms`.)*

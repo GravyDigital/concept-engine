@@ -4,6 +4,7 @@ platform = "windows"
 arch = "x86_64"
 target = "template_release"
 debug_symbols = "no"
+disable_path_overrides = "no"
 d3d12 = "no"
 opengl3 = "no"  # Vulkan-only 3D release template
 accesskit = "no"

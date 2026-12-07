@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/object/ref_counted.h"
+#include "core/os/mutex.h"
 #include "core/string/ustring.h"
 #include "core/templates/vector.h"
 
@@ -123,6 +124,31 @@ public:
 	explicit RotatedFileLogger(const String &p_base_path, int p_max_files = 10);
 
 	virtual void logv(const char *p_format, va_list p_list, bool p_err) override _PRINTF_FORMAT_ATTRIBUTE_2_0;
+};
+
+/**
+ * Dedicated auto-cleaning error logger for Concept Engine.
+ * - Lazily creates `concept_errors_<timestamp>.log` ONLY if an actual error occurs (0 files on clean runs).
+ * - Automatically prunes error logs older than `retention_days` (default 7 days) and caps total files at `max_files` (default 10).
+ * - On a clean session exit with 0 errors, automatically removes stale resolved error logs so the folder stays clean.
+ */
+class ConceptErrorLogger : public Logger {
+	String log_dir;
+	int max_files = 10;
+	int retention_days = 7;
+	int error_count = 0;
+	Ref<FileAccess> file;
+	Mutex mutex;
+
+	void _prune_logs(bool p_clean_session_exit);
+	void _ensure_file_open();
+
+public:
+	explicit ConceptErrorLogger(const String &p_log_dir, int p_max_files = 10, int p_retention_days = 7);
+	virtual ~ConceptErrorLogger();
+
+	virtual void logv(const char *p_format, va_list p_list, bool p_err) override _PRINTF_FORMAT_ATTRIBUTE_2_0;
+	virtual void log_error(const char *p_function, const char *p_file, int p_line, const char *p_code, const char *p_rationale, bool p_editor_notify, ErrorType p_type = ERR_ERROR, const Vector<Ref<ScriptBacktrace>> &p_script_backtraces = {}) override;
 };
 
 class CompositeLogger : public Logger {

@@ -8,12 +8,21 @@ env.add_source_files(env.servers_sources, "renderer_canvas_cull.cpp")
 env.add_source_files(env.servers_sources, "renderer_canvas_render.cpp")
 env.add_source_files(env.servers_sources, "renderer_compositor.cpp")
 env.add_source_files(env.servers_sources, "renderer_geometry_instance.cpp")
-env.add_source_files(env.servers_sources, "renderer_scene_cull.cpp")
+if env["arch"] == "x86_64":
+    env_cull_avx2 = env.Clone()
+    if env.msvc:
+        env_cull_avx2.Append(CCFLAGS=["/arch:AVX2"])
+    else:
+        env_cull_avx2.Append(CCFLAGS=["-mavx2", "-mfma"])
+    env_cull_avx2.add_source_files(env.servers_sources, "renderer_scene_cull.cpp")
+    env_cull_avx2.add_source_files(env.servers_sources, "rendering_light_culler.cpp")
+else:
+    env.add_source_files(env.servers_sources, "renderer_scene_cull.cpp")
+    env.add_source_files(env.servers_sources, "rendering_light_culler.cpp")
 env.add_source_files(env.servers_sources, "renderer_scene_occlusion_cull.cpp")
 env.add_source_files(env.servers_sources, "renderer_scene_render.cpp")
 env.add_source_files(env.servers_sources, "renderer_viewport.cpp")
 env.add_source_files(env.servers_sources, "rendering_context_driver.cpp")
-env.add_source_files(env.servers_sources, "rendering_light_culler.cpp")
 env.add_source_files(env.servers_sources, "rendering_method.cpp")
 env.add_source_files(env.servers_sources, "rendering_server.cpp")
 env.add_source_files(env.servers_sources, "rendering_server_default.cpp")

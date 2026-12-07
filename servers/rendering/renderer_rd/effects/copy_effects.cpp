@@ -346,6 +346,12 @@ CopyEffects::CopyEffects(BitField<RasterEffects> p_raster_effects) {
 			}
 		}
 	}
+
+	if (!raster_effects.has_flag(RASTER_EFFECT_COPY)) {
+		motion_vector_derive.shader.initialize({ "" });
+		motion_vector_derive.shader_version = motion_vector_derive.shader.version_create();
+		motion_vector_derive.pipeline.create_compute_pipeline(motion_vector_derive.shader.version_get_shader(motion_vector_derive.shader_version, 0));
+	}
 }
 
 CopyEffects::~CopyEffects() {
@@ -383,6 +389,10 @@ CopyEffects::~CopyEffects() {
 
 	copy.shader.version_free(copy.shader_version);
 	specular_merge.shader.version_free(specular_merge.shader_version);
+	if (!raster_effects.has_flag(RASTER_EFFECT_COPY)) {
+		motion_vector_derive.pipeline.free();
+		motion_vector_derive.shader.version_free(motion_vector_derive.shader_version);
+	}
 
 	RD::get_singleton()->free_rid(filter.coefficient_buffer);
 
@@ -1483,4 +1493,34 @@ void CopyEffects::merge_specular(RID p_dest_framebuffer, RID p_specular, RID p_b
 	RD::get_singleton()->draw_list_end();
 
 	RD::get_singleton()->draw_command_end_label();
+}
+
+void CopyEffects::derive_invalid_motion_vectors(RID p_velocity, RID p_depth, const Projection &p_reprojection, const Size2i &p_resolution) {
+	if (raster_effects.has_flag(RASTER_EFFECT_COPY) || !p_velocity.is_valid() || !p_depth.is_valid() || p_resolution.x <= 0 || p_resolution.y <= 0) {
+		return;
+	}
+	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
+	ERR_FAIL_NULL(uniform_set_cache);
+	MaterialStorage *material_storage = MaterialStorage::get_singleton();
+	ERR_FAIL_NULL(material_storage);
+
+	RID default_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+	RID shader = motion_vector_derive.shader.version_get_shader(motion_vector_derive.shader_version, 0);
+
+	MotionVectorDerivePushConstant pc;
+	MaterialStorage::store_camera(p_reprojection, pc.reprojection_matrix);
+	pc.resolution[0] = p_resolution.x;
+	pc.resolution[1] = p_resolution.y;
+	pc.inv_resolution[0] = 1.0f / float(p_resolution.x);
+	pc.inv_resolution[1] = 1.0f / float(p_resolution.y);
+
+	RD::Uniform u_velocity(RD::UNIFORM_TYPE_IMAGE, 0, p_velocity);
+	RD::Uniform u_depth(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ default_sampler, p_depth }));
+
+	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, motion_vector_derive.pipeline.get_rid());
+	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, u_velocity, u_depth), 0);
+	RD::get_singleton()->compute_list_set_push_constant(compute_list, &pc, sizeof(MotionVectorDerivePushConstant));
+	RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_resolution.x, p_resolution.y, 1);
+	RD::get_singleton()->compute_list_end();
 }

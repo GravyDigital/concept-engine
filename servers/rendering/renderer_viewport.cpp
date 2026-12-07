@@ -47,6 +47,9 @@
 #ifdef STREAMLINE_ENABLED
 #include "modules/streamline/streamline_manager.h"
 #endif
+#ifdef FIDELITYFX_ENABLED
+#include "modules/fidelityfx/fidelityfx_manager.h"
+#endif
 #include "servers/rendering/storage/texture_storage.h"
 
 #ifndef XR_DISABLED
@@ -163,7 +166,7 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 				WARN_PRINT_ONCE("MetalFX and FSR upscaling are not supported in the Compatibility renderer. Falling back to bilinear scaling.");
 			}
 
-			if ((scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLAA) && OS::get_singleton()->get_current_rendering_method() == "mobile") {
+			if ((scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLAA || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR3) && OS::get_singleton()->get_current_rendering_method() == "mobile") {
 				scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_BILINEAR;
 				scaling_type = RSE::scaling_3d_mode_type(scaling_3d_mode);
 				WARN_PRINT_ONCE("MetalFX temporal, FSR, and DLSS/DLAA upscaling are not supported in the Mobile renderer. Falling back to bilinear scaling.");
@@ -206,6 +209,23 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 						WARN_PRINT_ONCE("NVIDIA DLSS/DLAA does not support 3D MSAA. Disabling 3D MSAA internally for this viewport.");
 						msaa_3d = RSE::VIEWPORT_MSAA_DISABLED;
 					}
+				}
+			}
+
+			if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR3) {
+				bool fsr3_ok = false;
+#ifdef FIDELITYFX_ENABLED
+				if (FidelityFXManager::get_singleton()->is_fsr3_supported()) {
+					fsr3_ok = true;
+				}
+#endif
+				if (!fsr3_ok) {
+					WARN_PRINT_ONCE("AMD FSR 3.1/4 runtime is unavailable. Falling back to FSR 2.2 scaling.");
+					scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_FSR2;
+					scaling_type = RSE::scaling_3d_mode_type(scaling_3d_mode);
+				} else if (msaa_3d != RSE::VIEWPORT_MSAA_DISABLED) {
+					WARN_PRINT_ONCE("AMD FSR 3.1/4 does not support 3D MSAA. Disabling 3D MSAA internally for this viewport.");
+					msaa_3d = RSE::VIEWPORT_MSAA_DISABLED;
 				}
 			}
 
@@ -295,6 +315,7 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 				case RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL:
 				case RSE::VIEWPORT_SCALING_3D_MODE_FSR:
 				case RSE::VIEWPORT_SCALING_3D_MODE_FSR2:
+				case RSE::VIEWPORT_SCALING_3D_MODE_FSR3:
 				case RSE::VIEWPORT_SCALING_3D_MODE_DLSS:
 					target_width = p_viewport->size.width;
 					target_height = p_viewport->size.height;

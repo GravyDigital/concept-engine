@@ -57,6 +57,19 @@ static void _streamline_dlss_driver_callback(RenderingDeviceDriver *p_driver, RD
 }
 #endif
 
+#ifdef FIDELITYFX_ENABLED
+#include "modules/fidelityfx/fidelityfx_manager.h"
+
+static void _fidelityfx_fsr3_driver_callback(RenderingDeviceDriver *p_driver, RDD::CommandBufferID p_command_buffer, void *p_userdata) {
+	FidelityFXManager::FSR3DispatchParams *params = static_cast<FidelityFXManager::FSR3DispatchParams *>(p_userdata);
+	if (params != nullptr) {
+		params->vk_command_buffer = reinterpret_cast<void *>(p_driver->command_buffer_get_native_handle(p_command_buffer));
+		FidelityFXManager::get_singleton()->evaluate_fsr3(*params);
+		memdelete(params);
+	}
+}
+#endif
+
 void get_vogel_disk(float *r_kernel, int p_sample_count) {
 	const float golden_angle = 2.4;
 
@@ -520,6 +533,19 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 					continue;
 				}
 
+				// Derive exact camera-reprojected motion vectors for sky / unwritten pixels (-1, -1 sentinel),
+				// matching FSR2's FFX_FSR2_OPTION_GODOT_DERIVE_INVALID_MOTION_VECTORS so DLSS never sees bogus (-1, -1) MVs.
+				if (can_use_storage && copy_effects != nullptr) {
+					Projection mv_correction;
+					mv_correction.set_depth_correction(true, true, false);
+					const Projection &prev_proj = p_render_data->scene_data->prev_cam_projection;
+					const Projection &cur_proj = p_render_data->scene_data->cam_projection;
+					const Transform3D &prev_tr = p_render_data->scene_data->prev_cam_transform;
+					const Transform3D &cur_tr = p_render_data->scene_data->cam_transform;
+					const Projection mv_reproj = (mv_correction * prev_proj) * prev_tr.affine_inverse() * cur_tr * (mv_correction * cur_proj).inverse();
+					copy_effects->derive_invalid_motion_vectors(velocity_rid, depth_rid, mv_reproj, internal_size);
+				}
+
 				StreamlineManager::DLSSDispatchParams *params = memnew(StreamlineManager::DLSSDispatchParams);
 				params->viewport_id = uint32_t(rb->get_render_target().get_id() & 0xFFFFFFFFu) ^ v;
 				params->is_dlaa = (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLAA);
@@ -585,7 +611,108 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 	}
 #endif
 
-	bool use_upscaled_texture = rb->has_upscaled_texture() && (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL || dlss_dispatched);
+	bool fsr3_dispatched = false;
+#ifdef FIDELITYFX_ENABLED
+	if (!dlss_dispatched && can_use_effects && rb->has_upscaled_texture() && scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR3) {
+		FidelityFXManager *ffx_mgr = FidelityFXManager::get_singleton();
+		if (ffx_mgr != nullptr && ffx_mgr->is_fsr3_supported()) {
+			RD *rd = RD::get_singleton();
+			RID exposure_rid;
+			bool use_auto_exp = RSG::camera_attributes->camera_attributes_uses_auto_exposure(p_render_data->camera_attributes);
+			if (use_auto_exp) {
+				exposure_rid = luminance->get_current_luminance_buffer(rb);
+			}
+
+			rd->draw_command_begin_label("AMD FSR 3.1 / 4 (FidelityFX)");
+			RENDER_TIMESTAMP("AMD FSR 3.1 / 4");
+
+			const Size2i internal_size = rb->get_internal_size();
+			const Vector2 jitter_px = p_render_data->scene_data->taa_jitter * Vector2(internal_size) * 0.5f;
+			const real_t fov = p_render_data->scene_data->cam_projection.get_fov();
+			const real_t aspect = p_render_data->scene_data->cam_projection.get_aspect();
+			const real_t fovy_deg = p_render_data->scene_data->cam_projection.get_fovy(fov, 1.0 / aspect);
+			const float sharpness = CLAMP(1.0f - (rb->get_fsr_sharpness() / 2.0f), 0.0f, 1.0f);
+
+			for (uint32_t v = 0; v < rb->get_view_count(); v++) {
+				RID color_in_rid = rb->get_internal_texture(v);
+				RID color_out_rid = rb->get_upscaled_texture(v);
+				RID depth_rid = rb->get_depth_texture(v);
+				RID velocity_rid = rb->get_velocity_buffer(false, v);
+				RID reactive_rid = rb->get_internal_texture_reactive(v);
+
+				if (!color_in_rid.is_valid() || !color_out_rid.is_valid() || !depth_rid.is_valid() || !velocity_rid.is_valid()) {
+					continue;
+				}
+
+				if (can_use_storage && copy_effects != nullptr) {
+					Projection mv_correction;
+					mv_correction.set_depth_correction(true, true, false);
+					const Projection &prev_proj = p_render_data->scene_data->prev_cam_projection;
+					const Projection &cur_proj = p_render_data->scene_data->cam_projection;
+					const Transform3D &prev_tr = p_render_data->scene_data->prev_cam_transform;
+					const Transform3D &cur_tr = p_render_data->scene_data->cam_transform;
+					const Projection mv_reproj = (mv_correction * prev_proj) * prev_tr.affine_inverse() * cur_tr * (mv_correction * cur_proj).inverse();
+					copy_effects->derive_invalid_motion_vectors(velocity_rid, depth_rid, mv_reproj, internal_size);
+				}
+
+				FidelityFXManager::FSR3DispatchParams *params = memnew(FidelityFXManager::FSR3DispatchParams);
+				params->viewport_id = uint32_t(rb->get_render_target().get_id() & 0xFFFFFFFFu) ^ v;
+				params->reset_accumulation = false;
+				params->enable_sharpening = (sharpness > 1e-6f);
+				params->sharpness = sharpness;
+				params->pre_exposure = 1.0f;
+				params->delta_time_ms = float(time_step * 1000.0);
+				params->z_near = p_render_data->scene_data->z_near;
+				params->z_far = p_render_data->scene_data->z_far;
+				params->fovy_rad = Math::deg_to_rad(fovy_deg);
+				params->jitter_pixels = jitter_px;
+				params->render_size = internal_size;
+				params->output_size = target_size;
+
+				auto fill_ffx_tex = [&](FidelityFXManager::VulkanImageResource &r_dst, RID p_rid, uint32_t p_w, uint32_t p_h, uint32_t p_usage, bool p_is_depth) {
+					r_dst.vk_image = reinterpret_cast<void *>(rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE, p_rid, 0));
+					r_dst.vk_format = uint32_t(rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE_DATA_FORMAT, p_rid, 0));
+					r_dst.vk_usage = p_usage;
+					r_dst.width = p_w;
+					r_dst.height = p_h;
+					r_dst.mip_levels = 1;
+					r_dst.array_layers = 1;
+					r_dst.is_depth = p_is_depth;
+				};
+
+				fill_ffx_tex(params->color_in, color_in_rid, uint32_t(internal_size.x), uint32_t(internal_size.y), 0x17, false);
+				fill_ffx_tex(params->color_out, color_out_rid, uint32_t(target_size.x), uint32_t(target_size.y), 0x0D, false);
+				fill_ffx_tex(params->depth, depth_rid, uint32_t(internal_size.x), uint32_t(internal_size.y), 0x24, true);
+				fill_ffx_tex(params->motion_vectors, velocity_rid, uint32_t(internal_size.x), uint32_t(internal_size.y), 0x17, false);
+
+				LocalVector<RD::CallbackResource> cb_resources;
+				cb_resources.push_back({ color_in_rid, RD::CALLBACK_RESOURCE_TYPE_TEXTURE, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE });
+				cb_resources.push_back({ color_out_rid, RD::CALLBACK_RESOURCE_TYPE_TEXTURE, RD::CALLBACK_RESOURCE_USAGE_STORAGE_IMAGE_READ_WRITE });
+				cb_resources.push_back({ depth_rid, RD::CALLBACK_RESOURCE_TYPE_TEXTURE, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE });
+				cb_resources.push_back({ velocity_rid, RD::CALLBACK_RESOURCE_TYPE_TEXTURE, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE });
+
+				if (exposure_rid.is_valid()) {
+					fill_ffx_tex(params->exposure, exposure_rid, 1, 1, 0x0C, false);
+					cb_resources.push_back({ exposure_rid, RD::CALLBACK_RESOURCE_TYPE_TEXTURE, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE });
+				}
+				if (reactive_rid.is_valid()) {
+					fill_ffx_tex(params->reactive, reactive_rid, uint32_t(internal_size.x), uint32_t(internal_size.y), 0x17, false);
+					cb_resources.push_back({ reactive_rid, RD::CALLBACK_RESOURCE_TYPE_TEXTURE, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE });
+				}
+
+				if (rd->driver_callback_add(_fidelityfx_fsr3_driver_callback, params, cb_resources) == OK) {
+					fsr3_dispatched = true;
+				} else {
+					memdelete(params);
+				}
+			}
+
+			rd->draw_command_end_label();
+		}
+	}
+#endif
+
+	bool use_upscaled_texture = rb->has_upscaled_texture() && (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL || dlss_dispatched || fsr3_dispatched);
 	SpatialUpscaler *spatial_upscaler = nullptr;
 	if (can_use_effects) {
 		if (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR) {

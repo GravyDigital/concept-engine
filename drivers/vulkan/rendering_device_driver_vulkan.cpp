@@ -39,6 +39,9 @@
 #ifdef STREAMLINE_ENABLED
 #include "modules/streamline/streamline_manager.h"
 #endif
+#ifdef FIDELITYFX_ENABLED
+#include "modules/fidelityfx/fidelityfx_manager.h"
+#endif
 
 #include <thirdparty/misc/smolv.h>
 
@@ -1582,6 +1585,20 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 #endif
 
 	const RenderingContextDriverVulkan::Functions &functions = context_driver->functions_get();
+#ifdef FIDELITYFX_ENABLED
+	{
+		bool sl_owns_swapchain = false;
+#ifdef STREAMLINE_ENABLED
+		StreamlineManager *sl_mgr = StreamlineManager::get_singleton();
+		sl_owns_swapchain = (sl_mgr != nullptr && sl_mgr->is_available() && sl_mgr->get_vk_get_instance_proc_addr() != nullptr);
+#endif
+		FidelityFXManager::get_singleton()->post_vulkan_device_init(
+				(void *)physical_device,
+				(void *)vk_device,
+				(void *)functions.GetDeviceProcAddr,
+				sl_owns_swapchain);
+	}
+#endif
 	if (functions.GetDeviceProcAddr != nullptr) {
 		device_functions.CreateSwapchainKHR = PFN_vkCreateSwapchainKHR(functions.GetDeviceProcAddr(vk_device, "vkCreateSwapchainKHR"));
 		device_functions.DestroySwapchainKHR = PFN_vkDestroySwapchainKHR(functions.GetDeviceProcAddr(vk_device, "vkDestroySwapchainKHR"));

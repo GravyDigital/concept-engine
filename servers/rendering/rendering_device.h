@@ -1245,7 +1245,9 @@ private:
 
 	bool pipeline_cache_enabled = false;
 	size_t pipeline_cache_size = 0;
+	uint64_t pipeline_cache_last_check_ms = 0;
 	String pipeline_cache_file_path;
+	Mutex pipeline_cache_mutex;
 	WorkerThreadPool::TaskID pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
 
 	Vector<uint8_t> _load_pipeline_cache();

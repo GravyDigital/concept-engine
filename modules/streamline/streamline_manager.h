@@ -70,6 +70,8 @@ private:
 	uint32_t dlss_g_max_frames_to_generate = 0;
 	uint32_t frame_counter = 0;
 	int active_reflex_mode = 0;
+	int active_dlss_g_mode = 0;
+	void *fn_vkGetInstanceProcAddr = nullptr;
 
 	Vector<String> required_vk_instance_extensions;
 	Vector<String> required_vk_device_extensions;
@@ -155,6 +157,11 @@ public:
 	int get_reflex_mode() const { return active_reflex_mode; }
 	void reflex_sleep();
 	void set_reflex_marker(int p_marker);
+
+	// Opt-in DLSS 4.5 Multi Frame Generation (DLSS-G / MFG, default OFF).
+	void apply_dlss_g_mode(int p_mode, uint32_t p_viewport_id = 0);
+	int get_dlss_g_mode() const { return active_dlss_g_mode; }
+	void *get_vk_get_instance_proc_addr() const { return fn_vkGetInstanceProcAddr; }
 
 	StreamlineManager();
 	~StreamlineManager();

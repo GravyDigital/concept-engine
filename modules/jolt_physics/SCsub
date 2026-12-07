@@ -11,6 +11,12 @@ if env["platform"] == "web" and env["wasm_simd"]:
     # Enable SSE 4.2 so that WebAssembly SIMD can benefit from it.
     # SSE 4.2 is the highest version supported by WebAssembly SIMD.
     env_jolt.Append(CCFLAGS=["-msse4.2"])
+elif env["arch"] == "x86_64":
+    # Unlock Jolt Physics' built-in AVX2 + FMA + F16C + LZCNT + BMI SIMD fast paths.
+    if env.msvc:
+        env_jolt.Append(CCFLAGS=["/arch:AVX2"])
+    else:
+        env_jolt.Append(CCFLAGS=["-mavx2", "-mfma", "-mf16c", "-mlzcnt", "-mbmi"])
 
 # Thirdparty source files
 

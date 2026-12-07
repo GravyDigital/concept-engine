@@ -921,9 +921,18 @@ Error RenderingContextDriverVulkan::initialize() {
 	Error err;
 
 #ifdef USE_VOLK
+#ifdef STREAMLINE_ENABLED
+	StreamlineManager *sl_mgr_init = StreamlineManager::get_singleton();
+	if (sl_mgr_init != nullptr && sl_mgr_init->pre_vulkan_init() && sl_mgr_init->get_vk_get_instance_proc_addr() != nullptr) {
+		volkInitializeCustom(reinterpret_cast<PFN_vkGetInstanceProcAddr>(sl_mgr_init->get_vk_get_instance_proc_addr()));
+	} else if (volkInitialize() != VK_SUCCESS) {
+		return FAILED;
+	}
+#else
 	if (volkInitialize() != VK_SUCCESS) {
 		return FAILED;
 	}
+#endif
 #endif
 
 	err = _initialize_vulkan_version();

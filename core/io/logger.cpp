@@ -227,6 +227,141 @@ void StdLogger::logv(const char *p_format, va_list p_list, bool p_err) {
 	}
 }
 
+void ConceptErrorLogger::_prune_logs(bool p_clean_session_exit) {
+	Ref<DirAccess> da = DirAccess::open(log_dir);
+	if (da.is_null()) {
+		return;
+	}
+	da->list_dir_begin();
+	Vector<String> files;
+	String fname = da->get_next();
+	while (!fname.is_empty()) {
+		if (!da->current_is_dir() && fname.begins_with("concept_errors_") && fname.ends_with(".log")) {
+			files.push_back(fname);
+		}
+		fname = da->get_next();
+	}
+	da->list_dir_end();
+
+	if (files.is_empty()) {
+		return;
+	}
+	files.sort(); // Lexicographical sort puts oldest timestamp first.
+
+	const uint64_t now_unix = Time::get_singleton() ? uint64_t(Time::get_singleton()->get_unix_time_from_system()) : 0;
+	const uint64_t max_age_sec = uint64_t(MAX(1, retention_days)) * 86400ULL;
+
+	Vector<String> kept;
+	for (const String &f : files) {
+		const String full = log_dir.path_join(f);
+		if (p_clean_session_exit) {
+			// Session completed with 0 errors: auto-clean resolved error logs so the folder stays tidy.
+			da->remove(f);
+			continue;
+		}
+		if (now_unix > 0) {
+			const uint64_t mtime = FileAccess::get_modified_time(full);
+			if (mtime > 0 && now_unix > mtime && (now_unix - mtime) > max_age_sec) {
+				da->remove(f);
+				continue;
+			}
+		}
+		kept.push_back(f);
+	}
+
+	// Enforce max_files cap (oldest first).
+	int excess = kept.size() - MAX(1, max_files);
+	for (int i = 0; i < excess; i++) {
+		da->remove(kept[i]);
+	}
+}
+
+void ConceptErrorLogger::_ensure_file_open() {
+	if (file.is_valid()) {
+		return;
+	}
+	DirAccess::make_dir_recursive_absolute(log_dir);
+	String ts = "session";
+	if (Time::get_singleton()) {
+		const Dictionary dt = Time::get_singleton()->get_datetime_dict_from_system();
+		ts = vformat("%04d-%02d-%02d_%02d-%02d-%02d", int(dt["year"]), int(dt["month"]), int(dt["day"]), int(dt["hour"]), int(dt["minute"]), int(dt["second"]));
+	}
+	const String path = log_dir.path_join(vformat("concept_errors_%s.log", ts));
+	file = FileAccess::open(path, FileAccess::WRITE);
+	if (file.is_valid()) {
+		file->detach_from_objectdb();
+		file->store_string(vformat("=== Concept Engine Error Log (%s) ===\n", ts));
+		file->flush();
+	}
+}
+
+ConceptErrorLogger::ConceptErrorLogger(const String &p_log_dir, int p_max_files, int p_retention_days) :
+		log_dir(p_log_dir.simplify_path()),
+		max_files(MAX(1, p_max_files)),
+		retention_days(MAX(1, p_retention_days)) {
+	_prune_logs(false);
+}
+
+ConceptErrorLogger::~ConceptErrorLogger() {
+	MutexLock lock(mutex);
+	if (file.is_valid()) {
+		file->flush();
+		file.unref();
+	} else if (error_count == 0) {
+		// Clean run with 0 errors: auto-prune old resolved error logs.
+		_prune_logs(true);
+	}
+}
+
+void ConceptErrorLogger::logv(const char *p_format, va_list p_list, bool p_err) {
+	// Only log_error() writes structured error diagnostics (keeps file clean & noise-free).
+}
+
+void ConceptErrorLogger::log_error(const char *p_function, const char *p_file, int p_line, const char *p_code, const char *p_rationale, bool p_editor_notify, ErrorType p_type, const Vector<Ref<ScriptBacktrace>> &p_script_backtraces) {
+	// Skip benign warnings to avoid log spam; record errors, script errors, and shader errors.
+	if (p_type == ERR_WARNING) {
+		return;
+	}
+
+	MutexLock lock(mutex);
+	_ensure_file_open();
+	if (file.is_null()) {
+		return;
+	}
+
+	error_count++;
+	const char *type_str = "ERROR";
+	switch (p_type) {
+		case ERR_SCRIPT:
+			type_str = "SCRIPT_ERROR";
+			break;
+		case ERR_SHADER:
+			type_str = "SHADER_ERROR";
+			break;
+		default:
+			type_str = "ERROR";
+			break;
+	}
+
+	String time_str = "00:00:00";
+	if (Time::get_singleton()) {
+		const Dictionary dt = Time::get_singleton()->get_datetime_dict_from_system();
+		time_str = vformat("%02d:%02d:%02d", int(dt["hour"]), int(dt["minute"]), int(dt["second"]));
+	}
+
+	const String msg = (p_rationale && *p_rationale) ? String::utf8(p_rationale) : (p_code ? String::utf8(p_code) : String());
+	const String fn = p_function ? String::utf8(p_function) : String();
+	const String src = p_file ? String::utf8(p_file) : String();
+
+	file->store_string(vformat("[%s] [%s] %s\n   at: %s (%s:%d)\n", time_str, type_str, msg, fn, src, p_line));
+	for (const Ref<ScriptBacktrace> &bt : p_script_backtraces) {
+		if (bt.is_valid() && !bt->is_empty()) {
+			file->store_string(bt->format(3) + "\n");
+		}
+	}
+	file->flush();
+}
+
 CompositeLogger::CompositeLogger(const Vector<Logger *> &p_loggers) :
 		loggers(p_loggers) {
 }
