@@ -109,11 +109,7 @@ void RenderSceneBuffersRD::update_samplers() {
 	if (use_taa || (RSE::scaling_3d_mode_type(scaling_3d_mode) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL)) {
 		// Use negative mipmap LOD bias when temporal upscaling (TAA, FSR2, FSR3, DLSS, DLAA) is enabled
 		// to keep distant textures crisp (matches NVIDIA DLSS Programming Guide log2(scale) - 0.5).
-		if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLAA) {
-			computed_mipmap_bias -= 0.25;
-		} else {
-			computed_mipmap_bias -= 0.5;
-		}
+		computed_mipmap_bias -= 0.5;
 	}
 
 	if (screen_space_aa == RSE::VIEWPORT_SCREEN_SPACE_AA_FXAA) {

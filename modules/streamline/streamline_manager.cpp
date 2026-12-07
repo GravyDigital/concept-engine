@@ -509,22 +509,15 @@ bool StreamlineManager::evaluate_dlss(const DLSSDispatchParams &p_params) {
 	dlss_opts.outputHeight = uint32_t(p_params.output_size.y);
 	dlss_opts.colorBuffersHDR = sl::Boolean::eTrue;
 	dlss_opts.preExposure = p_params.pre_exposure;
-	dlss_opts.useAutoExposure = p_params.use_auto_exposure ? sl::Boolean::eTrue : sl::Boolean::eFalse;
+	// Per NVIDIA DLSS Programming Guide: enable DLSS internal auto-exposure whenever no 1x1 exposure buffer is tagged.
+	dlss_opts.useAutoExposure = (p_params.exposure.vk_image == nullptr) ? sl::Boolean::eTrue : sl::Boolean::eFalse;
 
-	// Use DLSS 4.5 transformer presets by default (K for DLAA/Quality/Balanced, M for Performance, L for UltraPerformance).
+	// Use DLSS 4.5 Transformer presets by default (K for DLAA/UltraQuality/Quality/Balanced, M for Performance, L for UltraPerformance).
 	int preset_setting = 0;
 	if (ProjectSettings::get_singleton()->has_setting("rendering/scaling_3d/dlss_preset")) {
 		preset_setting = int(ProjectSettings::get_singleton()->get_setting("rendering/scaling_3d/dlss_preset"));
 	}
-	if (preset_setting == 1) {
-		// Force Transformer Preset K
-		dlss_opts.dlaaPreset = sl::DLSSPreset::ePresetK;
-		dlss_opts.qualityPreset = sl::DLSSPreset::ePresetK;
-		dlss_opts.balancedPreset = sl::DLSSPreset::ePresetK;
-		dlss_opts.performancePreset = sl::DLSSPreset::ePresetM;
-		dlss_opts.ultraPerformancePreset = sl::DLSSPreset::ePresetL;
-		dlss_opts.ultraQualityPreset = sl::DLSSPreset::ePresetK;
-	} else if (preset_setting == 2) {
+	if (preset_setting == 2) {
 		// Force Preset J
 		dlss_opts.dlaaPreset = sl::DLSSPreset::ePresetJ;
 		dlss_opts.qualityPreset = sl::DLSSPreset::ePresetJ;
@@ -533,13 +526,13 @@ bool StreamlineManager::evaluate_dlss(const DLSSDispatchParams &p_params) {
 		dlss_opts.ultraPerformancePreset = sl::DLSSPreset::ePresetJ;
 		dlss_opts.ultraQualityPreset = sl::DLSSPreset::ePresetJ;
 	} else {
-		// Default SDK transformer selection (K/L/M)
-		dlss_opts.dlaaPreset = sl::DLSSPreset::eDefault;
-		dlss_opts.qualityPreset = sl::DLSSPreset::eDefault;
-		dlss_opts.balancedPreset = sl::DLSSPreset::eDefault;
-		dlss_opts.performancePreset = sl::DLSSPreset::eDefault;
-		dlss_opts.ultraPerformancePreset = sl::DLSSPreset::eDefault;
-		dlss_opts.ultraQualityPreset = sl::DLSSPreset::eDefault;
+		// Default (0) & Transformer K (1): explicitly request DLSS 4.5 Transformer models (K/L/M) for maximum distance clarity.
+		dlss_opts.dlaaPreset = sl::DLSSPreset::ePresetK;
+		dlss_opts.qualityPreset = sl::DLSSPreset::ePresetK;
+		dlss_opts.balancedPreset = sl::DLSSPreset::ePresetK;
+		dlss_opts.performancePreset = sl::DLSSPreset::ePresetM;
+		dlss_opts.ultraPerformancePreset = sl::DLSSPreset::ePresetL;
+		dlss_opts.ultraQualityPreset = sl::DLSSPreset::ePresetK;
 	}
 
 	if (p_set_dlss(viewport, dlss_opts) != sl::Result::eOk) {

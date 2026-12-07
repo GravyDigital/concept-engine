@@ -91,7 +91,7 @@
   - Inverted `consts.jitterOffset` sign (`-jitter_pixels`) to match NVIDIA Streamline/NGX convention (preventing 2× sub-pixel jitter).
   - Transposed `_projection_to_sl_row_major` (`row[c] = columns[c]`) so Godot column-vector matrices match Streamline's row-vector (`v * M`) convention, and switched `set_depth_correction(true, true, true)` for Vulkan `[0, 1]` reverse-Z depth.
   - Added lightweight in-place compute pass (`servers/rendering/renderer_rd/shaders/effects/motion_vector_derive.glsl`, `CopyEffects::derive_invalid_motion_vectors`) to derive exact camera-reprojected motion vectors for Godot's `(-1, -1)` invalid-MV sentinel pixels (sky, static/unwritten pixels) before both DLSS and FSR 3.1/4.
-  - Skipped Godot's extra `-0.5` TAA MIP bias for DLSS/DLAA in `render_scene_buffers_rd.cpp` so distant textures use NVIDIA's exact `log2(scale)` MIP bias.
+  - Restored full `-0.5` negative MIP bias (`render_scene_buffers_rd.cpp`), explicitly selected DLSS 4.5 Transformer Presets `K`/`M`/`L` by default (`preset_setting != 2`), and enabled DLSS internal `useAutoExposure` when no exposure buffer is tagged (`streamline_manager.cpp`).
 - **DLSS 4.5 Multi Frame Generation (DLSS-G / MFG)**:
   - Routed Volk through `sl.interposer.dll`'s `vkGetInstanceProcAddr` (`volkInitializeCustom`) for automatic Vulkan swapchain hooking (`vkCreateSwapchainKHR`, `vkAcquireNextImageKHR`, `vkQueuePresentKHR`).
   - Added Basic `ProjectSettings` `rendering/anti_aliasing/dlss_frame_generation` (`Disabled [default], 2x, 3x, 4x, Auto`), `StreamlineManager::apply_dlss_g_mode()`, automatic Reflex activation when MFG is enabled, and `kBufferTypeHUDLessColor` tagging.
