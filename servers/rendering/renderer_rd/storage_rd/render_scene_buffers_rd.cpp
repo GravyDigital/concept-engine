@@ -202,7 +202,7 @@ void RenderSceneBuffersRD::configure(const RenderSceneBuffersConfiguration *p_co
 
 	// VRS (note, our vrs object will only be set if VRS is supported)
 	RID vrs_texture;
-	const bool dynamic_vrs_enabled = (view_count == 1) && ProjectSettings::get_singleton() && bool(ProjectSettings::get_singleton()->get_setting("rendering/vrs/dynamic_vrs", true));
+	const bool dynamic_vrs_enabled = (view_count == 1) && ProjectSettings::get_singleton() && bool(ProjectSettings::get_singleton()->get_setting("rendering/vrs/dynamic_vrs", false));
 	if (vrs && (vrs_mode != RSE::VIEWPORT_VRS_DISABLED || dynamic_vrs_enabled)) {
 		vrs_texture = create_texture(RB_SCOPE_VRS, RB_TEXTURE, get_vrs_format(), get_vrs_usage_bits(), RD::TEXTURE_SAMPLES_1, vrs->get_vrs_texture_size(internal_size));
 	}

@@ -5,6 +5,11 @@ Import("env")
 Import("env_modules")
 
 env_navigation_3d = env_modules.Clone()
+if env.msvc:
+    if env["arch"] == "x86_64":
+        env_navigation_3d.Append(CCFLAGS=["/arch:AVX2"])
+elif env["arch"] == "x86_64":
+    env_navigation_3d.Append(CCFLAGS=["-mavx2", "-mfma"])
 
 # Thirdparty source files
 

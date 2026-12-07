@@ -3781,8 +3781,8 @@ void RenderingServer::init() {
 	// Concept Engine — Easy-to-find Basic NVIDIA & 3D Performance Settings (no Advanced toggle needed).
 	GLOBAL_DEF_BASIC("rendering/nvidia/auto_enable_dlss", true);
 
-	// Concept Engine — 3D GPU Performance Optimizations (ON by default, 100% stock 4.8 round-trip safe).
-	GLOBAL_DEF_BASIC("rendering/vrs/dynamic_vrs", true);
+	// Concept Engine — 3D GPU Performance Optimizations (100% stock 4.8 round-trip safe).
+	GLOBAL_DEF_BASIC("rendering/vrs/dynamic_vrs", false);
 	GLOBAL_DEF_BASIC("rendering/mesh_lod/conservative_micro_cull", true);
 	GLOBAL_DEF_BASIC("rendering/shadows/directional_shadow/contact_shadows", false);
 	GLOBAL_DEF_BASIC(PropertyInfo(Variant::FLOAT, "rendering/shadows/directional_shadow/contact_shadows_length", PROPERTY_HINT_RANGE, "0.01,1.0,0.01"), 0.15f);
@@ -3841,7 +3841,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/volumetric_fog/use_filter", PROPERTY_HINT_ENUM, "No (Faster),Yes (Higher Quality)"), 1);
 
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/limits/spatial_indexer/update_iterations_per_frame", PROPERTY_HINT_RANGE, "0,1024,1"), 10);
-	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/limits/spatial_indexer/threaded_cull_minimum_instances", PROPERTY_HINT_RANGE, "32,65536,1"), 1000);
+	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/limits/spatial_indexer/threaded_cull_minimum_instances", PROPERTY_HINT_RANGE, "32,65536,1"), 256);
 
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/limits/cluster_builder/max_clustered_elements", PROPERTY_HINT_RANGE, "32,8192,1"), 512);
 

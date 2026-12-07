@@ -1566,7 +1566,7 @@ void RendererSceneRenderRD::_update_vrs(Ref<RenderSceneBuffersRD> p_render_buffe
 		const bool dynamic_vrs_enabled = (vrs_mode == RSE::VIEWPORT_VRS_DISABLED) &&
 				(p_render_buffers->get_view_count() == 1) &&
 				ProjectSettings::get_singleton() &&
-				bool(ProjectSettings::get_singleton()->get_setting("rendering/vrs/dynamic_vrs", true));
+				bool(ProjectSettings::get_singleton()->get_setting("rendering/vrs/dynamic_vrs", false));
 		if (vrs_mode != RSE::VIEWPORT_VRS_DISABLED || dynamic_vrs_enabled) {
 			RID vrs_texture = p_render_buffers->get_texture(RB_SCOPE_VRS, RB_TEXTURE);
 			if (vrs_texture.is_valid()) {

@@ -14,8 +14,14 @@ env.scene_sources += thirdparty_obj
 # Godot source files
 
 scene_obj = []
+env_anim = env.Clone()
+if env.msvc:
+    if env["arch"] == "x86_64":
+        env_anim.Append(CCFLAGS=["/arch:AVX2"])
+elif env["arch"] == "x86_64":
+    env_anim.Append(CCFLAGS=["-mavx2", "-mfma"])
 
-env.add_source_files(scene_obj, "*.cpp")
+env_anim.add_source_files(scene_obj, "*.cpp")
 env.scene_sources += scene_obj
 
 # Needed to force rebuilding the scene files when the thirdparty code is updated.

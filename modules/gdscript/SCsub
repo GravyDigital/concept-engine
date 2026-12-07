@@ -6,7 +6,20 @@ Import("env_modules")
 
 env_gdscript = env_modules.Clone()
 
-env_gdscript.add_source_files(env.modules_sources, "*.cpp")
+# Compile GDScript VM hot loops with AVX2 + aggressive inlining for faster script execution.
+env_gdscript_vm = env_gdscript.Clone()
+if env.msvc:
+    if env["arch"] == "x86_64":
+        env_gdscript_vm.Append(CCFLAGS=["/arch:AVX2", "/Ob3"])
+elif env["arch"] == "x86_64":
+    env_gdscript_vm.Append(CCFLAGS=["-mavx2", "-mfma"])
+
+vm_hot_files = {"gdscript_vm.cpp", "gdscript_function.cpp"}
+for f in Glob("*.cpp"):
+    if f.name in vm_hot_files:
+        env_gdscript_vm.add_source_files(env.modules_sources, [f])
+    else:
+        env_gdscript.add_source_files(env.modules_sources, [f])
 
 if env.editor_build:
     env_gdscript.add_source_files(env.modules_sources, "./editor/*.cpp")

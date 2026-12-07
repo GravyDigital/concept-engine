@@ -33,6 +33,7 @@
 
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/object/worker_thread_pool.h"
 #include "scene/3d/skeleton_modifier_3d.h"
 #if !defined(DISABLE_DEPRECATED) && !defined(PHYSICS_3D_DISABLED)
 #include "scene/3d/physics/physical_bone_simulator_3d.h"
@@ -437,14 +438,58 @@ void Skeleton3D::_notification(int p_what) {
 					E->skeleton_version = version;
 				}
 
-				for (uint32_t i = 0; i < bind_count; i++) {
-					uint32_t bone_index = E->skin_bone_indices_ptrs[i];
-					ERR_CONTINUE(bone_index >= (uint32_t)len);
-					Transform3D bind_pose_transform = skin->get_bind_pose(i);
-					if (bonesptr[bone_index].is_skin_scaled) {
-						bind_pose_transform = bind_pose_transform.scaled(bonesptr[bone_index].skin_scale);
+				if (bind_count >= 24 && WorkerThreadPool::get_singleton() != nullptr) {
+					// Parallelize bone-to-skin matrix computation across WorkerThreadPool,
+					// then submit to RenderingServer on the main thread (100% thread-safe).
+					struct SkinComputeJob {
+						const Bone *bonesptr = nullptr;
+						const uint32_t *indices = nullptr;
+						const Skin *skin = nullptr;
+						Transform3D *out_xforms = nullptr;
+						uint32_t len = 0;
+
+						void run(uint32_t p_i, void *p_unused) {
+							uint32_t bone_index = indices[p_i];
+							if (bone_index >= len) {
+								out_xforms[p_i] = Transform3D();
+								return;
+							}
+							Transform3D bind_pose_transform = skin->get_bind_pose(p_i);
+							if (bonesptr[bone_index].is_skin_scaled) {
+								bind_pose_transform = bind_pose_transform.scaled(bonesptr[bone_index].skin_scale);
+							}
+							out_xforms[p_i] = bonesptr[bone_index].global_pose * bind_pose_transform;
+						}
+					};
+
+					LocalVector<Transform3D> skin_xforms;
+					skin_xforms.resize(bind_count);
+
+					SkinComputeJob job;
+					job.bonesptr = bonesptr;
+					job.indices = E->skin_bone_indices_ptrs;
+					job.skin = skin;
+					job.out_xforms = skin_xforms.ptr();
+					job.len = uint32_t(len);
+
+					WorkerThreadPool::GroupID gid = WorkerThreadPool::get_singleton()->add_template_group_task(&job, &SkinComputeJob::run, (void *)nullptr, int(bind_count), -1, true, SNAME("Skeleton3DSkinCompute"));
+					WorkerThreadPool::get_singleton()->wait_for_group_task_completion(gid);
+
+					for (uint32_t i = 0; i < bind_count; i++) {
+						uint32_t bone_index = E->skin_bone_indices_ptrs[i];
+						ERR_CONTINUE(bone_index >= (uint32_t)len);
+						rs->skeleton_bone_set_transform(skeleton, i, skin_xforms[i]);
 					}
-					rs->skeleton_bone_set_transform(skeleton, i, bonesptr[bone_index].global_pose * bind_pose_transform);
+				} else {
+					for (uint32_t i = 0; i < bind_count; i++) {
+						uint32_t bone_index = E->skin_bone_indices_ptrs[i];
+						ERR_CONTINUE(bone_index >= (uint32_t)len);
+						Transform3D bind_pose_transform = skin->get_bind_pose(i);
+						if (bonesptr[bone_index].is_skin_scaled) {
+							bind_pose_transform = bind_pose_transform.scaled(bonesptr[bone_index].skin_scale);
+						}
+						rs->skeleton_bone_set_transform(skeleton, i, bonesptr[bone_index].global_pose * bind_pose_transform);
+					}
 				}
 			}
 

@@ -390,6 +390,9 @@ void Node3D::fti_notify_node_changed(bool p_transform_changed) {
 
 void Node3D::set_transform(const Transform3D &p_transform) {
 	ERR_THREAD_GUARD;
+	if (!_test_dirty_bits(DIRTY_LOCAL_TRANSFORM) && data.local_transform == p_transform) {
+		return;
+	}
 	data.local_transform = p_transform;
 	_replace_dirty_mask(DIRTY_EULER_ROTATION_AND_SCALE); // Make rot/scale dirty.
 
@@ -705,6 +708,9 @@ Transform3D Node3D::get_relative_transform(const Node *p_parent) const {
 
 void Node3D::set_position(const Vector3 &p_position) {
 	ERR_THREAD_GUARD;
+	if (data.local_transform.origin == p_position) {
+		return;
+	}
 	data.local_transform.origin = p_position;
 	_propagate_transform_changed(this);
 	if (data.notify_local_transform) {
@@ -791,6 +797,8 @@ void Node3D::set_rotation(const Vector3 &p_euler_rad) {
 		// Update scale only if rotation and scale are dirty, as rotation will be overridden.
 		data.scale = data.local_transform.basis.get_scale();
 		_clear_dirty_bits(DIRTY_EULER_ROTATION_AND_SCALE);
+	} else if (data.euler_rotation == p_euler_rad) {
+		return;
 	}
 
 	data.euler_rotation = p_euler_rad;
@@ -814,6 +822,8 @@ void Node3D::set_scale(const Vector3 &p_scale) {
 		// Update rotation only if rotation and scale are dirty, as scale will be overridden.
 		data.euler_rotation = data.local_transform.basis.get_euler_normalized(data.euler_rotation_order);
 		_clear_dirty_bits(DIRTY_EULER_ROTATION_AND_SCALE);
+	} else if (data.scale == p_scale) {
+		return;
 	}
 
 	data.scale = p_scale;
