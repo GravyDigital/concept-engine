@@ -217,6 +217,16 @@ bool StreamlineManager::pre_vulkan_init() {
 
 	auto p_slInit = reinterpret_cast<PFun_slInit *>(fn_slInit);
 
+	// The Editor / Project Manager creates many small secondary Vulkan swapchains for tooltips,
+	// popup menus, dropdowns, and floating windows. sl.dlss_g's swapchain interposer rejects
+	// small/secondary swapchains with VK_ERROR_INITIALIZATION_FAILED (-3).
+	// Use manual hooking without DLSS-G in Editor / Project Manager (full DLSS 4.5 viewport support
+	// stays active, and full DLSS-G MFG + interposer hooking activates whenever playing the game).
+	const bool is_editor_or_pm = Engine::get_singleton()->is_editor_hint() || Engine::get_singleton()->is_project_manager_hint();
+	if (is_editor_or_pm) {
+		fn_vkGetInstanceProcAddr = nullptr;
+	}
+
 	sl::Preferences pref{};
 	pref.showConsole = false;
 	pref.logLevel = OS::get_singleton()->is_stdout_verbose() ? sl::LogLevel::eVerbose : sl::LogLevel::eOff;
@@ -242,16 +252,27 @@ bool StreamlineManager::pre_vulkan_init() {
 		pref.numPathsToPlugins = 1;
 	}
 
-	// Request DLSS Super Resolution / DLAA, Ray Reconstruction, Frame Gen (MFG), Reflex, and PCL.
-	static const sl::Feature kFeaturesToLoad[] = {
+	// Request DLSS Super Resolution / DLAA, Ray Reconstruction, Frame Gen (MFG, game runtime only), Reflex, and PCL.
+	static const sl::Feature kGameFeaturesToLoad[] = {
 		sl::kFeatureDLSS,
 		sl::kFeatureDLSS_RR,
 		sl::kFeatureDLSS_G,
 		sl::kFeatureReflex,
 		sl::kFeaturePCL,
 	};
-	pref.featuresToLoad = kFeaturesToLoad;
-	pref.numFeaturesToLoad = sizeof(kFeaturesToLoad) / sizeof(kFeaturesToLoad[0]);
+	static const sl::Feature kEditorFeaturesToLoad[] = {
+		sl::kFeatureDLSS,
+		sl::kFeatureDLSS_RR,
+		sl::kFeatureReflex,
+		sl::kFeaturePCL,
+	};
+	if (is_editor_or_pm) {
+		pref.featuresToLoad = kEditorFeaturesToLoad;
+		pref.numFeaturesToLoad = sizeof(kEditorFeaturesToLoad) / sizeof(kEditorFeaturesToLoad[0]);
+	} else {
+		pref.featuresToLoad = kGameFeaturesToLoad;
+		pref.numFeaturesToLoad = sizeof(kGameFeaturesToLoad) / sizeof(kGameFeaturesToLoad[0]);
+	}
 
 	sl::Result res = p_slInit(pref, sl::kSDKVersion);
 	if (res != sl::Result::eOk) {
@@ -265,8 +286,8 @@ bool StreamlineManager::pre_vulkan_init() {
 	required_vk_features_12.clear();
 	required_vk_features_13.clear();
 
-	for (sl::Feature feat : kFeaturesToLoad) {
-		_collect_feature_requirements(feat);
+	for (uint32_t i = 0; i < pref.numFeaturesToLoad; i++) {
+		_collect_feature_requirements(pref.featuresToLoad[i]);
 	}
 
 	print_verbose(vformat("Streamline: slInit succeeded (SDK %s, %d Vulkan instance exts, %d device exts).",
