@@ -50,7 +50,7 @@
 static void _streamline_dlss_driver_callback(RenderingDeviceDriver *p_driver, RDD::CommandBufferID p_command_buffer, void *p_userdata) {
 	StreamlineManager::DLSSDispatchParams *params = static_cast<StreamlineManager::DLSSDispatchParams *>(p_userdata);
 	if (params != nullptr) {
-		params->vk_command_buffer = reinterpret_cast<void *>(p_command_buffer.id);
+		params->vk_command_buffer = reinterpret_cast<void *>(p_driver->command_buffer_get_native_handle(p_command_buffer));
 		StreamlineManager::get_singleton()->evaluate_dlss(*params);
 		memdelete(params);
 	}
@@ -483,6 +483,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 	bool can_use_storage = _render_buffers_can_be_storage();
 
 	RSE::ViewportScaling3DMode scale_mode = rb->get_scaling_3d_mode();
+	bool dlss_dispatched = false;
 
 #ifdef STREAMLINE_ENABLED
 	if (can_use_effects && rb->has_upscaled_texture() && (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLAA)) {
@@ -572,7 +573,9 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 					cb_resources.push_back({ reactive_rid, RD::CALLBACK_RESOURCE_TYPE_TEXTURE, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE });
 				}
 
-				if (rd->driver_callback_add(_streamline_dlss_driver_callback, params, cb_resources) != OK) {
+				if (rd->driver_callback_add(_streamline_dlss_driver_callback, params, cb_resources) == OK) {
+					dlss_dispatched = true;
+				} else {
 					memdelete(params);
 				}
 			}
@@ -582,7 +585,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 	}
 #endif
 
-	bool use_upscaled_texture = rb->has_upscaled_texture() && (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLAA);
+	bool use_upscaled_texture = rb->has_upscaled_texture() && (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL || dlss_dispatched);
 	SpatialUpscaler *spatial_upscaler = nullptr;
 	if (can_use_effects) {
 		if (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR) {

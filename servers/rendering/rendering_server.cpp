@@ -3773,13 +3773,16 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/smaa_edge_detection_threshold", PROPERTY_HINT_RANGE, "0.01,0.2,0.01"), 0.05);
 
 	GLOBAL_DEF("rendering/anti_aliasing/quality/use_debanding", false);
-	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/anti_aliasing/reflex_mode", PROPERTY_HINT_ENUM, "Disabled:0,Enabled:1,Enabled + Boost:2"), 0);
+	GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "rendering/anti_aliasing/reflex_mode", PROPERTY_HINT_ENUM, "Disabled:0,Enabled:1,Enabled + Boost:2"), 0);
+
+	// Concept Engine — Easy-to-find Basic NVIDIA & 3D Performance Settings (no Advanced toggle needed).
+	GLOBAL_DEF_BASIC("rendering/nvidia/auto_enable_dlss", true);
 
 	// Opt-in 3D directional shadow enhancements (all OFF by default for 100% stock compatibility).
-	GLOBAL_DEF("rendering/shadows/directional_shadow/contact_shadows", false);
-	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/shadows/directional_shadow/contact_shadows_length", PROPERTY_HINT_RANGE, "0.01,1.0,0.01"), 0.15f);
-	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/shadows/directional_shadow/contact_shadows_bias", PROPERTY_HINT_RANGE, "0.0001,0.05,0.0001"), 0.005f);
-	GLOBAL_DEF("rendering/shadows/directional_shadow/cache_static_casters", false);
+	GLOBAL_DEF_BASIC("rendering/shadows/directional_shadow/contact_shadows", false);
+	GLOBAL_DEF_BASIC(PropertyInfo(Variant::FLOAT, "rendering/shadows/directional_shadow/contact_shadows_length", PROPERTY_HINT_RANGE, "0.01,1.0,0.01"), 0.15f);
+	GLOBAL_DEF_BASIC(PropertyInfo(Variant::FLOAT, "rendering/shadows/directional_shadow/contact_shadows_bias", PROPERTY_HINT_RANGE, "0.0001,0.05,0.0001"), 0.005f);
+	GLOBAL_DEF_BASIC("rendering/shadows/directional_shadow/cache_static_casters", false);
 
 	{
 		String mode_hints;
@@ -3793,13 +3796,13 @@ void RenderingServer::init() {
 			mode_hints_metal = String(",").join(mode_hints_arr);
 		}
 
-		GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/scaling_3d/mode", PROPERTY_HINT_ENUM, mode_hints), 0);
+		GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "rendering/scaling_3d/mode", PROPERTY_HINT_ENUM, mode_hints), 0);
 		GLOBAL_DEF_NOVAL(PropertyInfo(Variant::INT, "rendering/scaling_3d/mode.ios", PROPERTY_HINT_ENUM, mode_hints_metal), 0);
 		GLOBAL_DEF_NOVAL(PropertyInfo(Variant::INT, "rendering/scaling_3d/mode.macos", PROPERTY_HINT_ENUM, mode_hints_metal), 0);
 	}
-	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/scaling_3d/scale", PROPERTY_HINT_RANGE, "0.1,2.0,0.0001"), 1.0);
+	GLOBAL_DEF_BASIC(PropertyInfo(Variant::FLOAT, "rendering/scaling_3d/scale", PROPERTY_HINT_RANGE, "0.1,2.0,0.0001"), 1.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/scaling_3d/fsr_sharpness", PROPERTY_HINT_RANGE, "0,2,0.01"), 0.2f);
-	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/scaling_3d/dlss_preset", PROPERTY_HINT_ENUM, "Default (Transformer K/L/M):0,Transformer K:1,Preset J:2"), 0);
+	GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "rendering/scaling_3d/dlss_preset", PROPERTY_HINT_ENUM, "Default (Transformer K/L/M):0,Transformer K:1,Preset J:2"), 0);
 
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/textures/default_filters/texture_mipmap_bias", PROPERTY_HINT_RANGE, "-2,2,0.001"), 0.0f);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/textures/decals/filter", PROPERTY_HINT_ENUM, "Nearest (Fast),Linear (Fast),Nearest Mipmap (Fast),Linear Mipmap (Fast),Nearest Mipmap Anisotropic (Average),Linear Mipmap Anisotropic (Average)"), RSE::DECAL_FILTER_LINEAR_MIPMAPS);

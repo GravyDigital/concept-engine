@@ -76,9 +76,14 @@
   - `--validate-only`: Headless fast validator checking all `.gd` scripts (`EditorLanguage::validate`), `.tscn`/`.tres` `ext_resource` paths, and `.gdshader` files (`ShaderPreprocessor` + `ShaderLanguage::compile`), emitting a single-line JSON report and exiting without launching the main loop.
   - `--agent-bridge` & `--agent-port <port>` (or `EditorSettings` `network/agent_bridge/enabled = true`, `network/agent_bridge/port = 9001`): Starts a local `127.0.0.1` TCP JSON-RPC 2.0 server in the editor exposing `ping`, `get_scene_tree`, `get_node_properties`, `spawn_node`, `set_node_property`, `delete_node`, `undo`, `redo`, `capture_viewport_png`, and `advance_frames` — all scene edits wrapped in `EditorUndoRedoManager` for full Ctrl+Z undo support.
 
-### 6. Concept Engine Branding & Icon
-- `version.py`: `name = "Concept Engine"` (`Concept Engine v4.8.rc2.custom_build...`).
-- `platform/windows/godot.ico`, `platform/windows/godot_console.ico`, `main/app_icon.png`, `icon.png`: Custom fiery Godot logo icon.
+- **Concept Engine Branding & Icon**:
+  - `version.py`: `name = "Concept Engine"`.
+  - `platform/windows/godot.ico`, `platform/windows/godot_console.ico`, `main/app_icon.png`, `main/splash.png`, `icon.png`, `editor/icons/TitleBarLogo.svg`, `editor/icons/Logo.svg`: Custom fiery Concept Engine logos & boot splash.
+- **Easy-to-Find Basic Settings & Auto-DLSS on Supported Hardware**:
+  - Promoted `rendering/scaling_3d/mode`, `rendering/scaling_3d/scale`, `rendering/scaling_3d/dlss_preset`, `rendering/anti_aliasing/reflex_mode`, `rendering/shadows/directional_shadow/contact_shadows`, `rendering/shadows/directional_shadow/cache_static_casters`, and `rendering/nvidia/auto_enable_dlss` (default `true`) to `GLOBAL_DEF_BASIC` (no Advanced Settings toggle required).
+  - Fixed `VkCommandBuffer` unwrapping via `RenderingDeviceDriver::command_buffer_get_native_handle()` and Streamline NGX UUID/AppID (`231313132` / `a0f57b54-1daf-4934-90ae-c4035c19df04`), enabling full RTX 5080 hardware features (`DLSS/DLAA: YES, DLSS-RR: YES, DLSS-G/MFG: YES [max gen=5], Reflex: YES, PCL: YES`) with visually verified clean DLSS 4.5 output.
+- **In-Game Video Settings (`D:\Projects\ConceptTest`)**:
+  - Added NVIDIA DLSS Quality / Balanced / Performance / Ultra Perf / DLAA, DLSS 4.5 Preset, NVIDIA Reflex (Off / On / On + Boost), Contact Shadows, and Static Shadow Cache to `Settings → Video` (`src/autoload/settings.gd`, `src/game/world_view.gd`, `src/ui/sodium/pages/settings_page.gd`), guarded with `Engine.has_singleton("StreamlineManager")` for 100% stock Godot 4.8 round-trip safety.
 
 ---
 

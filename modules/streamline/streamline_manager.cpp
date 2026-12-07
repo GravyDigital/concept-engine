@@ -215,9 +215,10 @@ bool StreamlineManager::pre_vulkan_init() {
 			sl::PreferenceFlags::eUseManualHooking |
 			sl::PreferenceFlags::eUseFrameBasedResourceTagging |
 			sl::PreferenceFlags::eAllowOTA;
+	pref.applicationId = 231313132;
 	pref.engine = sl::EngineType::eCustom;
 	pref.engineVersion = "4.8.rc2";
-	pref.projectId = "godot-4.8-dlss45";
+	pref.projectId = "a0f57b54-1daf-4934-90ae-c4035c19df04";
 	pref.renderAPI = sl::RenderAPI::eVulkan;
 
 	// Search for plugin DLLs alongside the Godot executable.
@@ -340,6 +341,20 @@ bool StreamlineManager::post_vulkan_device_init(
 
 	vulkan_bound = true;
 	_resolve_feature_functions();
+
+	// Verify plugin contexts actually resolved their entry points (prevents uninitialized output buffers).
+	if (dlss_supported && fn_slDLSSSetOptions == nullptr) {
+		dlss_supported = false;
+	}
+	if (dlss_rr_supported && fn_slDLSSDSetOptions == nullptr) {
+		dlss_rr_supported = false;
+	}
+	if (dlss_g_supported && fn_slDLSSGSetOptions == nullptr) {
+		dlss_g_supported = false;
+	}
+	if (reflex_supported && fn_slReflexSetOptions == nullptr) {
+		reflex_supported = false;
+	}
 
 	// Query DLSS-G Multi Frame Generation capability if available.
 	if (dlss_g_supported && fn_slDLSSGGetState) {

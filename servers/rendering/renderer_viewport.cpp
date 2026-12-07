@@ -171,6 +171,22 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 
 			RenderingServerEnums::ViewportMSAA msaa_3d = p_viewport->msaa_3d;
 
+#ifdef STREAMLINE_ENABLED
+			// Auto-enable DLSS Quality (0.67x) by default on supported NVIDIA RTX hardware in-game
+			// when no explicit upscaler was chosen (keeps project.godot 100% stock-compatible).
+			if (!Engine::get_singleton()->is_editor_hint() &&
+					(scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_OFF || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_BILINEAR) &&
+					Math::is_equal_approx(scaling_3d_scale, 1.0f) &&
+					OS::get_singleton()->get_current_rendering_method() == "forward_plus" &&
+					ProjectSettings::get_singleton() &&
+					bool(ProjectSettings::get_singleton()->get_setting("rendering/nvidia/auto_enable_dlss", true)) &&
+					StreamlineManager::get_singleton()->is_dlss_supported()) {
+				scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_DLSS;
+				scaling_3d_scale = 0.67f;
+				scaling_type = RSE::scaling_3d_mode_type(scaling_3d_mode);
+			}
+#endif
+
 			if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLAA) {
 				bool dlss_ok = false;
 #ifdef STREAMLINE_ENABLED

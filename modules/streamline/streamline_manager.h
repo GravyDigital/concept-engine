@@ -130,10 +130,10 @@ public:
 
 	// Runtime feature availability queries.
 	bool is_available() const { return sl_initialized && vulkan_bound; }
-	bool is_dlss_supported() const { return is_available() && dlss_supported; }
-	bool is_dlss_rr_supported() const { return is_available() && dlss_rr_supported; }
-	bool is_dlss_g_supported() const { return is_available() && dlss_g_supported; }
-	bool is_reflex_supported() const { return is_available() && reflex_supported; }
+	bool is_dlss_supported() const { return is_available() && dlss_supported && fn_slDLSSSetOptions != nullptr; }
+	bool is_dlss_rr_supported() const { return is_available() && dlss_rr_supported && fn_slDLSSDSetOptions != nullptr; }
+	bool is_dlss_g_supported() const { return is_available() && dlss_g_supported && fn_slDLSSGSetOptions != nullptr; }
+	bool is_reflex_supported() const { return is_available() && reflex_supported && fn_slReflexSetOptions != nullptr; }
 	int get_dlss_g_max_frames_to_generate() const { return int(dlss_g_max_frames_to_generate); }
 	String get_sdk_version() const;
 
