@@ -1609,11 +1609,14 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 	p_render_data->contact_shadows.clear();
 
 	const bool opt_in_contact_shadows = ProjectSettings::get_singleton() && bool(ProjectSettings::get_singleton()->get_setting("rendering/shadows/directional_shadow/contact_shadows", false));
-	const bool opt_in_cache_static_shadows = ProjectSettings::get_singleton() && bool(ProjectSettings::get_singleton()->get_setting("rendering/shadows/directional_shadow/cache_static_casters", false));
+	const bool opt_in_cache_static_shadows = ProjectSettings::get_singleton() && bool(ProjectSettings::get_singleton()->get_setting("rendering/shadows/directional_shadow/cache_static_casters", true));
+	const bool opt_in_throttle_far_cascades = ProjectSettings::get_singleton() && bool(ProjectSettings::get_singleton()->get_setting("rendering/shadows/directional_shadow/throttle_far_cascades", true));
+	const bool opt_in_conservative_micro_cull = ProjectSettings::get_singleton() && bool(ProjectSettings::get_singleton()->get_setting("rendering/mesh_lod/conservative_micro_cull", true));
 
 	float lod_distance_multiplier = p_render_data->scene_data->cam_projection.get_lod_multiplier();
 	bool split_static_shadow_hit = false;
 	bool use_split_static_shadow_cache = false;
+	LocalVector<bool> dir_cascade_update;
 	PagedArrayPool<RenderGeometryInstance *> split_shadow_pool;
 	LocalVector<PagedArray<RenderGeometryInstance *>> split_static_instances;
 	LocalVector<PagedArray<RenderGeometryInstance *>> split_dynamic_instances;
@@ -1674,9 +1677,25 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 						split_static_instances[i].set_page_pool(&split_shadow_pool);
 						split_dynamic_instances[i].set_page_pool(&split_shadow_pool);
 
+						// Conservative sub-texel shadow caster culling for far cascades (pass >= 1):
+						// Skip casters whose world bounding diameter is < 0.75 of a single shadow texel (invisible).
+						float min_caster_diam_sq = 0.0f;
+						if (opt_in_conservative_micro_cull && rsd.pass >= 1) {
+							const Projection &lp = light_storage->light_instance_get_shadow_camera(rsd.light, rsd.pass);
+							const float ortho_w = 2.0f / MAX(Math::abs(lp.columns[0][0]), 1e-5f);
+							const float cascade_px = MAX(float(atlas_size) * 0.5f, 256.0f);
+							const float min_diam = (ortho_w / cascade_px) * 0.75f;
+							min_caster_diam_sq = min_diam * min_diam;
+						}
+
 						const uint32_t inst_count = rsd.instances.size();
 						for (uint32_t j = 0; j < inst_count; j++) {
 							GeometryInstanceForwardClustered *ginst = static_cast<GeometryInstanceForwardClustered *>(rsd.instances[j]);
+							if (min_caster_diam_sq > 0.0f && ginst != nullptr) {
+								if (ginst->transformed_aabb.size.length_squared() < min_caster_diam_sq) {
+									continue;
+								}
+							}
 							const bool is_dynamic = ginst == nullptr ||
 									(ginst->data != nullptr && (ginst->data->skeleton.is_valid() || ginst->data->base_type == RSE::INSTANCE_PARTICLES)) ||
 									ginst->transform_status != GeometryInstanceForwardClustered::TransformStatus::NONE ||
@@ -1700,17 +1719,92 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 						h = hash_murmur3_one_float(lt.basis.rows[2].z, h);
 					}
 
+					dir_cascade_update.resize(dir_count);
+					static uint64_t shadow_throttle_frame = 0;
+					shadow_throttle_frame++;
+
 					if (h == last_static_shadow_hash && atlas_size == last_static_atlas_size) {
 						split_static_shadow_hit = true;
-						// Blit cached static-only depth buffer onto active directional shadow atlas (~0.02 ms).
-						RD::get_singleton()->texture_copy(
-								light_storage->directional_shadow_get_static_cache_texture(),
-								light_storage->directional_shadow_get_texture(),
-								Vector3(0, 0, 0),
-								Vector3(0, 0, 0),
-								Vector3(atlas_size, atlas_size, 1),
-								0, 0, 0, 0);
+						bool blit_full_atlas = !opt_in_throttle_far_cascades;
+						for (uint32_t i = 0; i < dir_count; i++) {
+							const RenderShadowData &rsd = p_render_data->render_shadows[p_render_data->directional_shadows[i]];
+							bool update_this = true;
+							if (opt_in_throttle_far_cascades) {
+								if (rsd.pass == 2) {
+									update_this = ((shadow_throttle_frame & 1u) == 0u);
+								} else if (rsd.pass >= 3) {
+									update_this = ((shadow_throttle_frame & 3u) == 0u);
+								}
+							}
+							dir_cascade_update[i] = update_this;
+							if (!update_this) {
+								blit_full_atlas = false;
+							}
+						}
+
+						if (blit_full_atlas) {
+							// Blit entire cached static-only depth buffer onto active directional shadow atlas (~0.02 ms).
+							RD::get_singleton()->texture_copy(
+									light_storage->directional_shadow_get_static_cache_texture(),
+									light_storage->directional_shadow_get_texture(),
+									Vector3(0, 0, 0),
+									Vector3(0, 0, 0),
+									Vector3(atlas_size, atlas_size, 1),
+									0, 0, 0, 0);
+						} else {
+							// Blit ONLY dirty cascade sub-rects so throttled far cascades (2 & 3) retain
+							// their previous static + dynamic shadow depth without flickering.
+							for (uint32_t i = 0; i < dir_count; i++) {
+								if (!dir_cascade_update[i]) {
+									continue;
+								}
+								const RenderShadowData &rsd = p_render_data->render_shadows[p_render_data->directional_shadows[i]];
+								RID base = light_storage->light_instance_get_base_light(rsd.light);
+								Rect2i rect = light_storage->light_instance_get_directional_rect(rsd.light);
+								if (rect.size.width <= 0 || rect.size.height <= 0) {
+									// Fallback to full blit if light rect isn't initialized yet.
+									RD::get_singleton()->texture_copy(
+											light_storage->directional_shadow_get_static_cache_texture(),
+											light_storage->directional_shadow_get_texture(),
+											Vector3(0, 0, 0),
+											Vector3(0, 0, 0),
+											Vector3(atlas_size, atlas_size, 1),
+											0, 0, 0, 0);
+									for (uint32_t k = 0; k < dir_count; k++) {
+										dir_cascade_update[k] = true;
+									}
+									break;
+								}
+								RSE::LightDirectionalShadowMode smode = light_storage->light_directional_get_shadow_mode(base);
+								if (smode == RSE::LIGHT_DIRECTIONAL_SHADOW_PARALLEL_4_SPLITS) {
+									rect.size.width /= 2;
+									rect.size.height /= 2;
+									if (rsd.pass == 1) {
+										rect.position.x += rect.size.width;
+									} else if (rsd.pass == 2) {
+										rect.position.y += rect.size.height;
+									} else if (rsd.pass == 3) {
+										rect.position += rect.size;
+									}
+								} else if (smode == RSE::LIGHT_DIRECTIONAL_SHADOW_PARALLEL_2_SPLITS) {
+									rect.size.height /= 2;
+									if (rsd.pass > 0) {
+										rect.position.y += rect.size.height;
+									}
+								}
+								RD::get_singleton()->texture_copy(
+										light_storage->directional_shadow_get_static_cache_texture(),
+										light_storage->directional_shadow_get_texture(),
+										Vector3(rect.position.x, rect.position.y, 0),
+										Vector3(rect.position.x, rect.position.y, 0),
+										Vector3(rect.size.width, rect.size.height, 1),
+										0, 0, 0, 0);
+							}
+						}
 					} else {
+						for (uint32_t i = 0; i < dir_count; i++) {
+							dir_cascade_update[i] = true;
+						}
 						last_static_shadow_hash = h;
 						last_static_atlas_size = atlas_size;
 						RD::get_singleton()->draw_list_begin(light_storage->direction_shadow_get_fb(), RD::DRAW_CLEAR_DEPTH, Vector<Color>(), 0.0f);
@@ -1763,6 +1857,9 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 
 		//render directional shadows (dynamic-only overlay when split cache is active, full pass otherwise)
 		for (uint32_t i = 0; i < p_render_data->directional_shadows.size(); i++) {
+			if (use_split_static_shadow_cache && split_static_shadow_hit && i < dir_cascade_update.size() && !dir_cascade_update[i]) {
+				continue;
+			}
 			const PagedArray<RenderGeometryInstance *> &dir_insts = use_split_static_shadow_cache
 					? split_dynamic_instances[i]
 					: p_render_data->render_shadows[p_render_data->directional_shadows[i]].instances;

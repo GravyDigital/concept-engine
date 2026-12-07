@@ -126,6 +126,9 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 	if (p_swap_buffers && StreamlineManager::get_singleton()->get_reflex_mode() > 0) {
 		StreamlineManager::get_singleton()->set_reflex_marker(StreamlineManager::MARKER_PRESENT_END);
 	}
+	if (p_swap_buffers && StreamlineManager::get_singleton()->get_dlss_g_mode() > 0) {
+		StreamlineManager::get_singleton()->poll_dlss_g_state(0);
+	}
 #endif
 
 #ifndef XR_DISABLED

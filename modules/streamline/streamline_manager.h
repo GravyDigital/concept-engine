@@ -72,6 +72,8 @@ private:
 	void *current_frame_token = nullptr;
 	int active_reflex_mode = 0;
 	int active_dlss_g_mode = 0;
+	int last_dlss_g_status = -1;
+	int last_dlss_g_presented_frames = 0;
 	void *fn_vkGetInstanceProcAddr = nullptr;
 
 	Vector<String> required_vk_instance_extensions;
@@ -163,7 +165,9 @@ public:
 	// Opt-in DLSS 4.5 Multi Frame Generation (DLSS-G / MFG, default OFF).
 	void apply_dlss_g_mode(int p_mode, uint32_t p_viewport_id = 0);
 	int get_dlss_g_mode() const { return active_dlss_g_mode; }
+	void poll_dlss_g_state(uint32_t p_viewport_id = 0);
 	int get_dlss_g_status(uint32_t p_viewport_id = 0) const;
+	int get_dlss_g_presented_frames(uint32_t p_viewport_id = 0) const;
 	void *get_vk_get_instance_proc_addr() const { return fn_vkGetInstanceProcAddr; }
 
 	StreamlineManager();

@@ -36,9 +36,11 @@ void main() {
 
 #VERSION_DEFINES
 
+precision mediump float;
+
 #include "blur_raster_inc.glsl"
 
-layout(location = 0) in vec2 uv_interp;
+layout(location = 0) in highp vec2 uv_interp;
 /* clang-format on */
 
 layout(set = 0, binding = 0) uniform sampler2D source_color;

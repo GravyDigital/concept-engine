@@ -65,6 +65,7 @@ void StreamlineManager::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("apply_dlss_g_mode", "mode", "viewport_id"), &StreamlineManager::apply_dlss_g_mode, DEFVAL(0));
 	ClassDB::bind_method(D_METHOD("get_dlss_g_mode"), &StreamlineManager::get_dlss_g_mode);
 	ClassDB::bind_method(D_METHOD("get_dlss_g_status", "viewport_id"), &StreamlineManager::get_dlss_g_status, DEFVAL(0));
+	ClassDB::bind_method(D_METHOD("get_dlss_g_presented_frames", "viewport_id"), &StreamlineManager::get_dlss_g_presented_frames, DEFVAL(0));
 }
 
 String StreamlineManager::get_sdk_version() const {
@@ -218,7 +219,7 @@ bool StreamlineManager::pre_vulkan_init() {
 
 	sl::Preferences pref{};
 	pref.showConsole = false;
-	pref.logLevel = OS::get_singleton()->is_stdout_verbose() ? sl::LogLevel::eDefault : sl::LogLevel::eOff;
+	pref.logLevel = OS::get_singleton()->is_stdout_verbose() ? sl::LogLevel::eVerbose : sl::LogLevel::eOff;
 	pref.logMessageCallback = _sl_log_callback;
 	pref.flags = sl::PreferenceFlags::eDisableCLStateTracking |
 			sl::PreferenceFlags::eUseFrameBasedResourceTagging |
@@ -550,17 +551,16 @@ bool StreamlineManager::evaluate_dlss(const DLSSDispatchParams &p_params) {
 	sl::Resource exposure_res = _make_sl_vk_resource(p_params.exposure);
 	sl::Resource reactive_res = _make_sl_vk_resource(p_params.reactive);
 
-	sl::ResourceTag tags[7];
+	const sl::ResourceLifecycle dlssg_lifecycle = (active_dlss_g_mode > 0)
+			? sl::ResourceLifecycle::eOnlyValidNow
+			: sl::ResourceLifecycle::eValidUntilEvaluate;
+
+	sl::ResourceTag tags[6];
 	uint32_t tag_count = 0;
 	tags[tag_count++] = sl::ResourceTag(&color_in_res, sl::kBufferTypeScalingInputColor, sl::ResourceLifecycle::eValidUntilEvaluate, &render_extent);
 	tags[tag_count++] = sl::ResourceTag(&color_out_res, sl::kBufferTypeScalingOutputColor, sl::ResourceLifecycle::eValidUntilEvaluate, &output_extent);
-	tags[tag_count++] = sl::ResourceTag(&depth_res, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilEvaluate, &render_extent);
-	tags[tag_count++] = sl::ResourceTag(&mvec_res, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilEvaluate, &render_extent);
-
-	if (active_dlss_g_mode > 0) {
-		// Tag the upscaled 3D scene buffer as HUD-less color so DLSS-G interpolates 3D cleanly without distorting HUD/UI.
-		tags[tag_count++] = sl::ResourceTag(&color_out_res, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eValidUntilPresent, &output_extent);
-	}
+	tags[tag_count++] = sl::ResourceTag(&depth_res, sl::kBufferTypeDepth, dlssg_lifecycle, &render_extent);
+	tags[tag_count++] = sl::ResourceTag(&mvec_res, sl::kBufferTypeMotionVectors, dlssg_lifecycle, &render_extent);
 
 	if (p_params.exposure.vk_image != nullptr) {
 		tags[tag_count++] = sl::ResourceTag(&exposure_res, sl::kBufferTypeExposure, sl::ResourceLifecycle::eValidUntilEvaluate);
@@ -622,6 +622,37 @@ void StreamlineManager::begin_frame() {
 	sl::FrameToken *token = nullptr;
 	if (p_get_token(token, &current_frame) == sl::Result::eOk && token != nullptr) {
 		current_frame_token = token;
+	}
+	// Submit DLSS-G options once per frame right after acquiring the new FrameToken (before Present).
+	if (active_dlss_g_mode > 0 && is_dlss_g_supported() && fn_slDLSSGSetOptions) {
+		auto p_set_dlssg = reinterpret_cast<PFun_slDLSSGSetOptions *>(fn_slDLSSGSetOptions);
+		sl::ViewportHandle vp(0);
+		sl::DLSSGOptions fg_opts{};
+		const uint32_t max_gen = dlss_g_max_frames_to_generate > 0 ? dlss_g_max_frames_to_generate : 1u;
+		switch (active_dlss_g_mode) {
+			case 1:
+				fg_opts.mode = sl::DLSSGMode::eOn;
+				fg_opts.numFramesToGenerate = MIN(1u, max_gen);
+				break;
+			case 2:
+				fg_opts.mode = sl::DLSSGMode::eOn;
+				fg_opts.numFramesToGenerate = MIN(2u, max_gen);
+				break;
+			case 3:
+				fg_opts.mode = sl::DLSSGMode::eOn;
+				fg_opts.numFramesToGenerate = MIN(3u, max_gen);
+				break;
+			case 4:
+				fg_opts.mode = sl::DLSSGMode::eAuto;
+				fg_opts.numFramesToGenerate = MIN(1u, max_gen);
+				break;
+			default:
+				fg_opts.mode = sl::DLSSGMode::eOff;
+				fg_opts.numFramesToGenerate = 1;
+				break;
+		}
+		fg_opts.flags = {};
+		p_set_dlssg(vp, fg_opts);
 	}
 }
 
@@ -728,7 +759,7 @@ void StreamlineManager::apply_dlss_g_mode(int p_mode, uint32_t p_viewport_id) {
 			opts.numFramesToGenerate = 1;
 			break;
 	}
-	opts.flags = sl::DLSSGFlags::eEnableFullscreenMenuDetection;
+	opts.flags = {};
 	sl::Result res = p_set_dlssg(vp, opts);
 	if (res != sl::Result::eOk) {
 		WARN_PRINT_ONCE(vformat("Streamline: slDLSSGSetOptions(mode=%d) returned error %d.", p_mode, int(res)));
@@ -738,7 +769,23 @@ void StreamlineManager::apply_dlss_g_mode(int p_mode, uint32_t p_viewport_id) {
 	}
 }
 
+void StreamlineManager::poll_dlss_g_state(uint32_t p_viewport_id) {
+	if (!is_dlss_g_supported() || !fn_slDLSSGGetState) {
+		return;
+	}
+	auto p_dlssg_state = reinterpret_cast<PFun_slDLSSGGetState *>(fn_slDLSSGGetState);
+	sl::ViewportHandle vp(p_viewport_id);
+	sl::DLSSGState state{};
+	if (p_dlssg_state(vp, state, nullptr) == sl::Result::eOk) {
+		last_dlss_g_status = int(state.status);
+		last_dlss_g_presented_frames = int(state.numFramesActuallyPresented);
+	}
+}
+
 int StreamlineManager::get_dlss_g_status(uint32_t p_viewport_id) const {
+	if (p_viewport_id == 0 && last_dlss_g_status >= 0) {
+		return last_dlss_g_status;
+	}
 	if (!is_dlss_g_supported() || !fn_slDLSSGGetState) {
 		return -1;
 	}
@@ -749,6 +796,22 @@ int StreamlineManager::get_dlss_g_status(uint32_t p_viewport_id) const {
 		return -1;
 	}
 	return int(state.status);
+}
+
+int StreamlineManager::get_dlss_g_presented_frames(uint32_t p_viewport_id) const {
+	if (p_viewport_id == 0 && last_dlss_g_status >= 0) {
+		return last_dlss_g_presented_frames;
+	}
+	if (!is_dlss_g_supported() || !fn_slDLSSGGetState) {
+		return 0;
+	}
+	auto p_dlssg_state = reinterpret_cast<PFun_slDLSSGGetState *>(fn_slDLSSGGetState);
+	sl::ViewportHandle vp(p_viewport_id);
+	sl::DLSSGState state{};
+	if (p_dlssg_state(vp, state, nullptr) != sl::Result::eOk) {
+		return 0;
+	}
+	return int(state.numFramesActuallyPresented);
 }
 
 void StreamlineManager::free_viewport_resources(uint32_t p_viewport_id) {

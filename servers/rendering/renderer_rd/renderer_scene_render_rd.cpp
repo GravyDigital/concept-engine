@@ -1563,24 +1563,33 @@ void RendererSceneRenderRD::_update_vrs(Ref<RenderSceneBuffersRD> p_render_buffe
 		RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 
 		RSE::ViewportVRSMode vrs_mode = texture_storage->render_target_get_vrs_mode(render_target);
-		if (vrs_mode != RSE::VIEWPORT_VRS_DISABLED) {
+		const bool dynamic_vrs_enabled = (vrs_mode == RSE::VIEWPORT_VRS_DISABLED) &&
+				(p_render_buffers->get_view_count() == 1) &&
+				ProjectSettings::get_singleton() &&
+				bool(ProjectSettings::get_singleton()->get_setting("rendering/vrs/dynamic_vrs", true));
+		if (vrs_mode != RSE::VIEWPORT_VRS_DISABLED || dynamic_vrs_enabled) {
 			RID vrs_texture = p_render_buffers->get_texture(RB_SCOPE_VRS, RB_TEXTURE);
+			if (vrs_texture.is_valid()) {
+				// We use get_cache_multipass instead of get_cache_multiview because the default behavior is for
+				// our vrs_texture to be used as the VRS attachment. In this particular case we're writing to it
+				// so it needs to be set as our color attachment
 
-			// We use get_cache_multipass instead of get_cache_multiview because the default behavior is for
-			// our vrs_texture to be used as the VRS attachment. In this particular case we're writing to it
-			// so it needs to be set as our color attachment
+				Vector<RID> textures;
+				textures.push_back(vrs_texture);
 
-			Vector<RID> textures;
-			textures.push_back(vrs_texture);
+				Vector<RD::FramebufferPass> passes;
+				RD::FramebufferPass pass;
+				pass.color_attachments.push_back(0);
+				passes.push_back(pass);
 
-			Vector<RD::FramebufferPass> passes;
-			RD::FramebufferPass pass;
-			pass.color_attachments.push_back(0);
-			passes.push_back(pass);
+				RID vrs_fb = FramebufferCacheRD::get_singleton()->get_cache_multipass(textures, passes, p_render_buffers->get_view_count());
 
-			RID vrs_fb = FramebufferCacheRD::get_singleton()->get_cache_multipass(textures, passes, p_render_buffers->get_view_count());
-
-			vrs->update_vrs_texture(vrs_fb, p_render_buffers->get_render_target());
+				if (vrs_mode != RSE::VIEWPORT_VRS_DISABLED) {
+					vrs->update_vrs_texture(vrs_fb, p_render_buffers->get_render_target());
+				} else {
+					vrs->update_dynamic_vrs_texture(vrs_fb, p_render_buffers->get_internal_texture());
+				}
+			}
 		}
 	}
 }

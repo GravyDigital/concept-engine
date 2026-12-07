@@ -5027,26 +5027,30 @@ bool Main::iteration() {
 		if (sl_mgr != nullptr && sl_mgr->is_available()) {
 			// Advance the shared per-frame Streamline FrameToken once per frame so Reflex, DLSS SR, and DLSS-G stay synchronized.
 			sl_mgr->begin_frame();
+			static int last_ps_dlss_g_mode = -1;
 			if (ProjectSettings::get_singleton()->has_setting("rendering/anti_aliasing/dlss_frame_generation")) {
 				int dlss_g_mode = int(ProjectSettings::get_singleton()->get_setting("rendering/anti_aliasing/dlss_frame_generation"));
-				if (sl_mgr->get_dlss_g_mode() != dlss_g_mode) {
-					sl_mgr->apply_dlss_g_mode(dlss_g_mode);
+				if (dlss_g_mode != last_ps_dlss_g_mode) {
+					last_ps_dlss_g_mode = dlss_g_mode;
+					if (sl_mgr->get_dlss_g_mode() != dlss_g_mode) {
+						sl_mgr->apply_dlss_g_mode(dlss_g_mode);
+					}
 				}
 			}
+			static int last_ps_reflex_mode = -1;
 			if (ProjectSettings::get_singleton()->has_setting("rendering/anti_aliasing/reflex_mode")) {
 				int reflex_mode = int(ProjectSettings::get_singleton()->get_setting("rendering/anti_aliasing/reflex_mode"));
-				// Keep Reflex at least Enabled when DLSS-G is active.
-				if (sl_mgr->get_dlss_g_mode() > 0 && reflex_mode == 0) {
-					reflex_mode = 1;
+				if (reflex_mode != last_ps_reflex_mode) {
+					last_ps_reflex_mode = reflex_mode;
+					// Keep Reflex at least Enabled when DLSS-G is active.
+					int effective_reflex = (sl_mgr->get_dlss_g_mode() > 0 && reflex_mode == 0) ? 1 : reflex_mode;
+					if (sl_mgr->get_reflex_mode() != effective_reflex) {
+						sl_mgr->apply_reflex_mode(effective_reflex);
+					}
 				}
-				if (reflex_mode > 0 || sl_mgr->get_reflex_mode() > 0) {
-					if (sl_mgr->get_reflex_mode() != reflex_mode) {
-						sl_mgr->apply_reflex_mode(reflex_mode);
-					}
-					if (reflex_mode > 0) {
-						sl_mgr->reflex_sleep();
-						sl_mgr->set_reflex_marker(StreamlineManager::MARKER_SIMULATION_START);
-					}
+				if (sl_mgr->get_reflex_mode() > 0) {
+					sl_mgr->reflex_sleep();
+					sl_mgr->set_reflex_marker(StreamlineManager::MARKER_SIMULATION_START);
 				}
 			}
 		}

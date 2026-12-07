@@ -3757,7 +3757,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/ssil/quality", PROPERTY_HINT_ENUM, "Very Low (Fast),Low (Fast),Medium (Average),High (Slow),Ultra (Custom)"), 2);
 	GLOBAL_DEF("rendering/environment/ssil/half_size", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/environment/ssil/adaptive_target", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 0.5);
-	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/ssil/blur_passes", PROPERTY_HINT_RANGE, "0,6"), 4);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/ssil/blur_passes", PROPERTY_HINT_RANGE, "0,6"), 2);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/environment/ssil/fadeout_from", PROPERTY_HINT_RANGE, "0.0,512,0.1,or_greater"), 50.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/environment/ssil/fadeout_to", PROPERTY_HINT_RANGE, "64,65536,0.1,or_greater"), 300.0);
 
@@ -3781,11 +3781,14 @@ void RenderingServer::init() {
 	// Concept Engine — Easy-to-find Basic NVIDIA & 3D Performance Settings (no Advanced toggle needed).
 	GLOBAL_DEF_BASIC("rendering/nvidia/auto_enable_dlss", true);
 
-	// Opt-in 3D directional shadow enhancements (all OFF by default for 100% stock compatibility).
+	// Concept Engine — 3D GPU Performance Optimizations (ON by default, 100% stock 4.8 round-trip safe).
+	GLOBAL_DEF_BASIC("rendering/vrs/dynamic_vrs", true);
+	GLOBAL_DEF_BASIC("rendering/mesh_lod/conservative_micro_cull", true);
 	GLOBAL_DEF_BASIC("rendering/shadows/directional_shadow/contact_shadows", false);
 	GLOBAL_DEF_BASIC(PropertyInfo(Variant::FLOAT, "rendering/shadows/directional_shadow/contact_shadows_length", PROPERTY_HINT_RANGE, "0.01,1.0,0.01"), 0.15f);
 	GLOBAL_DEF_BASIC(PropertyInfo(Variant::FLOAT, "rendering/shadows/directional_shadow/contact_shadows_bias", PROPERTY_HINT_RANGE, "0.0001,0.05,0.0001"), 0.005f);
-	GLOBAL_DEF_BASIC("rendering/shadows/directional_shadow/cache_static_casters", false);
+	GLOBAL_DEF_BASIC("rendering/shadows/directional_shadow/cache_static_casters", true);
+	GLOBAL_DEF_BASIC("rendering/shadows/directional_shadow/throttle_far_cascades", true);
 
 	{
 		String mode_hints;

@@ -31,6 +31,7 @@
 #include "render_scene_buffers_rd.h"
 #include "render_scene_buffers_rd.compat.inc"
 
+#include "core/config/project_settings.h"
 #include "core/object/class_db.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/rendering_device_binds.h"
@@ -201,7 +202,8 @@ void RenderSceneBuffersRD::configure(const RenderSceneBuffersConfiguration *p_co
 
 	// VRS (note, our vrs object will only be set if VRS is supported)
 	RID vrs_texture;
-	if (vrs && vrs_mode != RSE::VIEWPORT_VRS_DISABLED) {
+	const bool dynamic_vrs_enabled = (view_count == 1) && ProjectSettings::get_singleton() && bool(ProjectSettings::get_singleton()->get_setting("rendering/vrs/dynamic_vrs", true));
+	if (vrs && (vrs_mode != RSE::VIEWPORT_VRS_DISABLED || dynamic_vrs_enabled)) {
 		vrs_texture = create_texture(RB_SCOPE_VRS, RB_TEXTURE, get_vrs_format(), get_vrs_usage_bits(), RD::TEXTURE_SAMPLES_1, vrs->get_vrs_texture_size(internal_size));
 	}
 

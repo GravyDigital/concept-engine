@@ -3255,6 +3255,25 @@ RDD::CommandQueueFamilyID RenderingDeviceDriverVulkan::command_queue_family_get(
 		}
 	}
 
+	// Dedicated Vulkan Async Compute queue prioritization:
+	// When COMPUTE is requested without graphics/present, prefer a dedicated compute-only queue family
+	// so compute dispatches can overlap with graphics passes on modern GPUs.
+	const bool wants_dedicated_compute = (p_surface == 0) &&
+			p_cmd_queue_family_bits.has_flag(COMMAND_QUEUE_FAMILY_COMPUTE_BIT) &&
+			!p_cmd_queue_family_bits.has_flag(COMMAND_QUEUE_FAMILY_GRAPHICS_BIT);
+	if (wants_dedicated_compute) {
+		for (uint32_t i = 0; i < queue_family_properties.size(); i++) {
+			if (queue_families[i].is_empty()) {
+				continue;
+			}
+			const VkQueueFlags flags = queue_family_properties[i].queueFlags;
+			if ((flags & VK_QUEUE_COMPUTE_BIT) && !(flags & VK_QUEUE_GRAPHICS_BIT)) {
+				print_verbose(vformat("Vulkan: Selected dedicated Async Compute queue family #%d (flags=0x%x) for parallel compute scheduling.", i, uint32_t(flags)));
+				return CommandQueueFamilyID(i + 1);
+			}
+		}
+	}
+
 	// Pick the queue with the least amount of bits that can fulfill the requirements.
 	VkQueueFlags picked_queue_flags = VK_QUEUE_FLAG_BITS_MAX_ENUM;
 	uint32_t picked_family_index = UINT_MAX;
