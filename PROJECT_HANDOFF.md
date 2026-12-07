@@ -108,10 +108,12 @@
 - **Auto-Cleaning Error Logger (`ConceptErrorLogger` in `core/io/logger.h/.cpp`, `main/main.cpp`)**:
   - Lazily writes `user://logs/concept_errors_<timestamp>.log` ONLY when errors/script errors/shader errors occur (0 files on clean runs).
   - Auto-prunes logs older than `debug/file_logging/error_log_retention_days` (default `7`), caps count at `debug/file_logging/max_error_log_files` (default `10`), and clears stale resolved error logs when a session exits cleanly with 0 errors.
-- **Concept Engine v2 Logo & Editor Theme**:
+- **Concept Engine v2 Logo, Editor Theme & Isolated Project List**:
   - Replaced fiery icon with tactical obsidian + bone-white + vermilion brushstroke Concept Engine logo preserving the original Godot silhouette/scale across `godot.ico`, `godot_console.ico`, `app_icon.png`, `icon.png`, `splash.png`, `Logo.svg`, `TitleBarLogo.svg`, and the Desktop shortcut.
   - Updated default editor theme palette (`editor/settings/editor_settings.cpp`, `editor/themes/editor_theme_manager.cpp`) to Concept Engine's obsidian-charcoal (`#1B2026`, `contrast=0.28`) + readable vermilion-coral accent (`#F05A46`, `icon_saturation=1.6`).
-  - Fixed `FidelityFXManager::post_vulkan_device_init` to pass `&VkDeviceContext` (instead of raw `VkPhysicalDevice`) to `ffxQuery(FFX_API_QUERY_DESC_TYPE_GET_VERSIONS)`, resolving the Vulkan startup crash on Play/Edit and verifying `FSR 3.1/4 Upscaling: YES, AMD Frame Gen: YES` alongside `Streamline` on RTX 5080.
+  - **Isolated Editor Data/Config/Cache (`editor/file_system/editor_paths.cpp`)**: Uses `"Concept Engine"` (`%APPDATA%\Concept Engine\`, `%LOCALAPPDATA%\Concept Engine\`) instead of `"Godot"` so Concept Engine maintains its own `projects.cfg` project list and `editor_settings-4.8.tres` without colliding with stock Godot. Game `user://` paths remain `"Godot"` for 100% stock 4.8 round-trip compatibility.
+  - **DLSS-G Unified Viewport & Safe Shutdown (`modules/streamline/streamline_manager.h/.cpp`, `main/main.cpp`, `servers/rendering/renderer_rd/renderer_scene_render_rd.cpp`)**: Unified primary 3D viewport onto `ViewportHandle(0)` with a shared per-frame `StreamlineManager::begin_frame()` `sl::FrameToken` so Reflex, DLSS SR, and DLSS-G share the same viewport/token (verified `dlss_g_2x_status = 0`, `dlss_g_4x_status = 0`), and kept `sl.interposer.dll` mapped until process exit when Volk routes Vulkan through it to prevent shutdown access violations.
+  - Fixed `FidelityFXManager::post_vulkan_device_init` to pass `&VkDeviceContext` (instead of raw `VkPhysicalDevice`) to `ffxQuery(FFX_API_QUERY_DESC_TYPE_GET_VERSIONS)`, resolving the Vulkan startup crash on Play/Edit and verifying `FSR 3.1/4 Upscaling: YES` alongside `Streamline` on RTX 5080.
 
 ---
 
