@@ -735,7 +735,8 @@ void StreamlineManager::free_viewport_resources(uint32_t p_viewport_id) {
 }
 
 void StreamlineManager::shutdown() {
-	if (sl_initialized && fn_slShutdown) {
+	const bool keep_interposer_loaded = (fn_vkGetInstanceProcAddr != nullptr);
+	if (sl_initialized && fn_slShutdown && !keep_interposer_loaded) {
 		auto p_shutdown = reinterpret_cast<PFun_slShutdown *>(fn_slShutdown);
 		p_shutdown();
 		print_verbose("Streamline: slShutdown complete.");
@@ -772,7 +773,10 @@ void StreamlineManager::shutdown() {
 	active_dlss_g_mode = 0;
 
 #ifdef WINDOWS_ENABLED
-	if (interposer_module != nullptr) {
+	// When Volk routes Vulkan calls through sl.interposer.dll, RenderingContextDriverVulkan
+	// still calls vkDestroyDevice/vkDestroyInstance AFTER module uninitialization.
+	// Keeping sl.interposer.dll mapped until process exit prevents jumping into unloaded DLL memory.
+	if (interposer_module != nullptr && !keep_interposer_loaded) {
 		FreeLibrary(static_cast<HMODULE>(interposer_module));
 		interposer_module = nullptr;
 	}
