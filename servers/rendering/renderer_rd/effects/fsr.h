@@ -45,7 +45,6 @@ public:
 	virtual const Span<char> get_label() const final { return "FSR 1.0 Upscale"; }
 	virtual void ensure_context(Ref<RenderSceneBuffersRD> p_render_buffers) final {}
 	virtual void process(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_rd_texture, RID p_destination_texture) final;
-	RID sharpen_rcas(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_rd_texture, float p_sharpness_01);
 
 private:
 	enum FSRShaderVariant {

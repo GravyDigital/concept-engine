@@ -491,9 +491,9 @@ bool StreamlineManager::evaluate_dlss(const DLSSDispatchParams &p_params) {
 	consts.clipToPrevClip = _projection_to_sl_row_major(clip_to_prev_clip);
 	consts.prevClipToClip = _projection_to_sl_row_major(clip_to_prev_clip.inverse());
 
-	// Godot shifts clip space by +taa_jitter (+jitter_pixels on screen); Streamline / NGX DLSS
-	// uses the opposite sign convention (-jitter_pixels) to un-jitter samples without vibration.
-	consts.jitterOffset = sl::float2(-p_params.jitter_pixels.x, -p_params.jitter_pixels.y);
+	// Godot shifts clip space by +taa_jitter (+jitter_pixels on screen), matching FSR 2 / MetalFX / Streamline's
+	// pixel-space jitterOffset convention (+jitter_pixels). Negating it causes 2x subpixel misalignment (blur/smear).
+	consts.jitterOffset = sl::float2(p_params.jitter_pixels.x, p_params.jitter_pixels.y);
 	// Godot velocity buffer stores UV-space motion vectors (prev_uv - curr_uv) in [-1, 1].
 	consts.mvecScale = sl::float2(1.0f, 1.0f);
 	consts.cameraPinholeOffset = sl::float2(0.0f, 0.0f);
