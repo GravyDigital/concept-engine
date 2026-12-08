@@ -50,6 +50,7 @@
 #include "core/os/os.h"
 #include "core/version.h"
 #include "drivers/png/png_driver_common.h"
+#include "main/concept_tools.h"
 #include "main/main.h"
 #include "scene/resources/texture.h"
 #include "servers/display/accessibility_server.h"
@@ -105,6 +106,30 @@
 #endif
 
 #define WM_INDICATOR_CALLBACK_MESSAGE (WM_USER + 1)
+
+// Concept Engine --offscreen (main/concept_tools.h): the windows exist (the Vulkan surface needs one) but are never
+// shown, activated or flashed, and never move, hide, clip or capture the system mouse. Every call in this file goes
+// through these; without --offscreen each is the plain Win32 call.
+#define ShowWindow(m_hwnd, m_cmd) (ConceptTools::is_offscreen() ? FALSE : ::ShowWindow(m_hwnd, m_cmd))
+#define SetForegroundWindow(m_hwnd) (ConceptTools::is_offscreen() ? FALSE : ::SetForegroundWindow(m_hwnd))
+#define SetFocus(m_hwnd) (ConceptTools::is_offscreen() ? (HWND) nullptr : ::SetFocus(m_hwnd))
+#define FlashWindowEx(m_info) (ConceptTools::is_offscreen() ? FALSE : ::FlashWindowEx(m_info))
+#define SetCursorPos(m_x, m_y) (ConceptTools::is_offscreen() ? FALSE : ::SetCursorPos(m_x, m_y))
+#define ClipCursor(m_rect) (ConceptTools::is_offscreen() ? FALSE : ::ClipCursor(m_rect))
+#define SetCapture(m_hwnd) (ConceptTools::is_offscreen() ? (HWND) nullptr : ::SetCapture(m_hwnd))
+#define SetCursor(m_cursor) (ConceptTools::is_offscreen() ? (HCURSOR) nullptr : ::SetCursor(m_cursor))
+// Never activate or show through a z-order or size change.
+#define SetWindowPos(m_hwnd, m_after, m_x, m_y, m_cx, m_cy, m_flags) ::SetWindowPos(m_hwnd, m_after, m_x, m_y, m_cx, m_cy, \
+		ConceptTools::is_offscreen() ? ((UINT)(m_flags) | SWP_NOACTIVATE) & ~(UINT)SWP_SHOWWINDOW : (UINT)(m_flags))
+// A message box takes focus: print it instead.
+static int _concept_message_box(HWND p_hwnd, LPCWSTR p_text, LPCWSTR p_caption, UINT p_type) {
+	if (ConceptTools::is_offscreen()) {
+		ERR_PRINT(String::utf16((const char16_t *)p_caption) + ": " + String::utf16((const char16_t *)p_text));
+		return IDOK;
+	}
+	return ::MessageBoxW(p_hwnd, p_text, p_caption, p_type);
+}
+#define MessageBoxW _concept_message_box
 
 static String format_error_message(DWORD id) {
 	LPWSTR messageBuffer = nullptr;
@@ -169,6 +194,10 @@ static void update_ime_form_positions(HIMC p_himc, const Point2i &p_pos, const R
 }
 
 bool DisplayServerWindows::has_feature(DisplayServerEnums::Feature p_feature) const {
+	if (ConceptTools::is_offscreen() && (p_feature == DisplayServerEnums::FEATURE_NATIVE_DIALOG || p_feature == DisplayServerEnums::FEATURE_NATIVE_DIALOG_INPUT ||
+												p_feature == DisplayServerEnums::FEATURE_NATIVE_DIALOG_FILE || p_feature == DisplayServerEnums::FEATURE_NATIVE_DIALOG_FILE_EXTRA)) {
+		return false; // Concept Engine --offscreen: native dialogs are separate windows that take focus.
+	}
 	switch (p_feature) {
 #ifndef DISABLE_DEPRECATED
 		case DisplayServerEnums::FEATURE_GLOBAL_MENU: {
@@ -952,6 +981,7 @@ void DisplayServerWindows::hide_toast_notification(DisplayServerEnums::Notificat
 Error DisplayServerWindows::_file_dialog_with_options_show(const String &p_title, const String &p_current_directory, const String &p_root, const String &p_filename, bool p_show_hidden, DisplayServerEnums::FileDialogMode p_mode, const Vector<String> &p_filters, const TypedArray<Dictionary> &p_options, const Callable &p_callback, bool p_options_in_cb, DisplayServerEnums::WindowID p_window_id) {
 	_THREAD_SAFE_METHOD_
 
+	ERR_FAIL_COND_V_MSG(ConceptTools::is_offscreen(), ERR_UNAVAILABLE, "Native file dialogs are off under --offscreen (they take focus).");
 	ERR_FAIL_INDEX_V(int(p_mode), DisplayServerEnums::FILE_DIALOG_MODE_SAVE_MAX, FAILED);
 	FileDialogData *fd = memnew(FileDialogData);
 	if (windows.has(p_window_id) && !windows[p_window_id].is_popup) {
@@ -2720,6 +2750,13 @@ void DisplayServerWindows::_get_window_style(bool p_main_window, bool p_initiali
 	r_style |= WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
 	r_style_ex |= WS_EX_ACCEPTFILES;
 
+	if (ConceptTools::is_offscreen() && !p_embed_child) {
+		// Concept Engine --offscreen: never visible, no taskbar or Alt-Tab entry, never activated.
+		r_style &= ~WS_VISIBLE;
+		r_style_ex &= ~WS_EX_APPWINDOW;
+		r_style_ex |= WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+	}
+
 	if (p_no_redirection_bitmap) {
 		r_style_ex |= WS_EX_NOREDIRECTIONBITMAP;
 	}
@@ -3880,6 +3917,7 @@ static HRESULT CALLBACK win32_task_dialog_callback(HWND hwnd, UINT msg, WPARAM w
 
 Error DisplayServerWindows::dialog_show(String p_title, String p_description, Vector<String> p_buttons, const Callable &p_callback) {
 	_THREAD_SAFE_METHOD_
+	ERR_FAIL_COND_V_MSG(ConceptTools::is_offscreen(), ERR_UNAVAILABLE, "Native dialogs are off under --offscreen (they take focus): " + p_title + ": " + p_description);
 
 	TASKDIALOGCONFIG config;
 	ZeroMemory(&config, sizeof(TASKDIALOGCONFIG));
@@ -4050,6 +4088,7 @@ static INT_PTR CALLBACK input_text_dialog_proc(HWND hWnd, UINT code, WPARAM wPar
 }
 
 Error DisplayServerWindows::dialog_input_text(String p_title, String p_description, String p_partial, const Callable &p_callback) {
+	ERR_FAIL_COND_V_MSG(ConceptTools::is_offscreen(), ERR_UNAVAILABLE, "Native dialogs are off under --offscreen (they take focus): " + p_title);
 #pragma pack(push, 1)
 
 	// NOTE: Use default/placeholder coordinates here. Windows uses its own coordinate system

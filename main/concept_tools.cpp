@@ -10,22 +10,30 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/core_string_names.h"
+#include "core/input/input.h"
+#include "core/input/input_event.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/image.h"
 #include "core/io/json.h"
 #include "core/io/logger.h"
+#include "core/io/resource_loader.h"
+#include "core/io/resource_uid.h"
 #include "core/io/stream_peer_tcp.h"
+#include "core/object/class_db.h"
 #include "core/io/tcp_server.h"
 #include "core/object/script_backtrace.h"
 #include "core/object/script_language.h"
 #include "core/os/mutex.h"
 #include "core/os/os.h"
 #include "core/templates/local_vector.h"
+#include "core/variant/variant_parser.h"
 #include "main/performance.h"
 #include "scene/main/scene_tree.h"
 #include "scene/main/viewport.h"
 #include "scene/main/window.h"
+#include "scene/resources/packed_scene.h"
 #include "servers/rendering/rendering_server.h"
 
 #ifdef MODULE_GDSCRIPT_ENABLED
@@ -40,6 +48,19 @@ String log_json_path;
 String profile_path;
 int inspect_port = 0;
 String inspect_dir; // --inspect-dir: the only folder /screenshot writes to (default user://inspect).
+bool inspect_write = false; // --inspect-write: /set, /call and /input.
+bool log_json_prints = false; // --log-json-prints: print() and printerr() lines in the --log-json file too.
+String profile_frames_path; // --profile-gdscript-frames: the top functions of every frame.
+Ref<FileAccess> profile_frames_file;
+bool offscreen = false; // --offscreen.
+
+// Pipeline compilations (all sources), for "has the game stopped compiling shaders yet?".
+const uint64_t SETTLE_FRAMES = 60;
+const uint64_t SETTLE_MSEC = 1000;
+uint64_t pipelines_compiled = 0;
+uint64_t pipelines_change_frame = 0;
+uint64_t pipelines_change_msec = 0;
+bool pipelines_settled = false;
 
 // The last errors and warnings, for the inspector's /errors.
 const int ERROR_RING = 200;
@@ -59,7 +80,49 @@ public:
 		}
 	}
 
-	virtual void logv(const char *p_format, va_list p_list, bool p_err) override {}
+	// --log-json-prints: print() and printerr() (errors and warnings come through log_error, not here).
+	virtual void logv(const char *p_format, va_list p_list, bool p_err) override {
+		if (!log_json_prints || busy) {
+			return;
+		}
+		{
+			MutexLock lock(mutex);
+			if (file.is_null()) {
+				return;
+			}
+		}
+		busy = true;
+		char small[1024];
+		va_list copy;
+		va_copy(copy, p_list);
+		const int len = vsnprintf(small, sizeof(small), p_format, copy);
+		va_end(copy);
+		String msg;
+		if (len >= int(sizeof(small))) {
+			LocalVector<char> big;
+			big.resize(len + 1);
+			vsnprintf(big.ptr(), len + 1, p_format, p_list);
+			msg = String::utf8(big.ptr(), len);
+		} else if (len > 0) {
+			msg = String::utf8(small, len);
+		}
+		if (msg.ends_with("\n")) {
+			msg = msg.substr(0, msg.length() - 1);
+		}
+		Dictionary d;
+		d["time_ms"] = OS::get_singleton()->get_ticks_msec();
+		d["frame"] = Engine::get_singleton()->get_process_frames();
+		d["type"] = p_err ? "printerr" : "print";
+		d["message"] = msg;
+		const String line = JSON::stringify(d, "", false);
+		{
+			MutexLock lock(mutex);
+			if (file.is_valid()) {
+				file->store_line(line); // Not flushed per line (errors are): prints can come thousands a second.
+			}
+		}
+		busy = false;
+	}
 
 	// Main::cleanup: the file is a RefCounted, and loggers outlive the ObjectDB.
 	void close() {
@@ -121,9 +184,11 @@ public:
 thread_local bool ConceptJsonLogger::busy = false;
 ConceptJsonLogger *json_logger = nullptr;
 
-/* The inspector: plain HTTP/1.0 GET on 127.0.0.1, one JSON answer per request. It changes nothing in the game;
-   the only thing it writes is /screenshot's PNG, and only into the inspect folder. Requests must name the
-   inspector itself as Host and carry no Origin, so a web page in a browser can't reach it (no DNS rebinding). */
+/* The inspector: plain HTTP/1.0 GET on 127.0.0.1, one JSON answer per request. Without --inspect-write it changes
+   nothing in the game; the only thing it writes is /screenshot's PNG, and only into the inspect folder. With
+   --inspect-write, /set, /call and /input change the game (a local tool driving a test run). Requests must name
+   the inspector itself as Host and carry no Origin, so a web page in a browser can't reach it (no DNS
+   rebinding). /wait answers only after the given number of frames, or once pipelines have settled. */
 
 struct InspectClient {
 	Ref<StreamPeerTCP> peer;
@@ -132,6 +197,12 @@ struct InspectClient {
 	int sent = 0;
 	bool replying = false;
 	uint64_t since = 0;
+	// /wait: answer once this frame is reached (and pipelines have settled, if asked), or at the deadline.
+	bool waiting = false;
+	bool wait_settled = false;
+	uint64_t wait_start = 0;
+	uint64_t wait_frame = 0;
+	uint64_t wait_deadline = 0;
 };
 
 Ref<TCPServer> inspect_server;
@@ -176,7 +247,81 @@ Variant _perf() {
 		}
 	}
 	d["frames_drawn"] = Engine::get_singleton()->get_frames_drawn();
+	d["process_frames"] = Engine::get_singleton()->get_process_frames();
+	d["pipelines_compiled"] = pipelines_compiled;
+	d["pipelines_settled"] = pipelines_settled;
+	d["frames_since_pipeline_compile"] = Engine::get_singleton()->get_process_frames() - pipelines_change_frame;
+	d["offscreen"] = offscreen;
 	return d;
+}
+
+// Counts every pipeline compiled so far; "settled" once none has been for SETTLE_FRAMES frames and SETTLE_MSEC.
+// Printed each time it settles, so a run can drop the frames before the last "CONCEPT_PIPELINES_SETTLED".
+void _track_pipelines() {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (!rs) {
+		return;
+	}
+	uint64_t total = 0;
+	for (RSE::RenderingInfo i : { RSE::RENDERING_INFO_PIPELINE_COMPILATIONS_CANVAS, RSE::RENDERING_INFO_PIPELINE_COMPILATIONS_MESH,
+				 RSE::RENDERING_INFO_PIPELINE_COMPILATIONS_SURFACE, RSE::RENDERING_INFO_PIPELINE_COMPILATIONS_DRAW,
+				 RSE::RENDERING_INFO_PIPELINE_COMPILATIONS_SPECIALIZATION }) {
+		total += rs->get_rendering_info(i);
+	}
+	const uint64_t frame = Engine::get_singleton()->get_process_frames();
+	const uint64_t now = OS::get_singleton()->get_ticks_msec();
+	if (total != pipelines_compiled || frame == 0) {
+		pipelines_compiled = total;
+		pipelines_change_frame = frame;
+		pipelines_change_msec = now;
+		pipelines_settled = false;
+	} else if (!pipelines_settled && frame - pipelines_change_frame >= SETTLE_FRAMES && now - pipelines_change_msec >= SETTLE_MSEC) {
+		pipelines_settled = true;
+		print_line(vformat("CONCEPT_PIPELINES_SETTLED frame %d, %d ms, %d pipelines compiled (none in the last %d frames).",
+				frame, now, total, frame - pipelines_change_frame));
+	}
+}
+
+// --profile-gdscript-frames: the 5 functions with the most self time in the last frame, when any script ran.
+void _profile_frame() {
+	if (profile_frames_file.is_null()) {
+		return;
+	}
+	static LocalVector<ScriptLanguage::ProfilingInfo> info;
+	const int max = 1 << 16;
+	if (info.size() < uint32_t(max)) {
+		info.resize(max);
+	}
+	const uint64_t frame = Engine::get_singleton()->get_process_frames();
+	Performance *perf = Performance::get_singleton();
+	const double process_ms = perf ? double(perf->get_monitor(Performance::TIME_PROCESS)) * 1000.0 : 0.0;
+	struct BySelf {
+		bool operator()(const ScriptLanguage::ProfilingInfo &a, const ScriptLanguage::ProfilingInfo &b) const { return a.self_time > b.self_time; }
+	};
+	LocalVector<ScriptLanguage::ProfilingInfo> rows;
+	uint64_t script_us = 0;
+	for (int l = 0; l < ScriptServer::get_language_count(); l++) {
+		const int n = ScriptServer::get_language(l)->profiling_get_frame_data(info.ptr(), max);
+		for (int i = 0; i < n; i++) {
+			if (info[i].call_count > 0) {
+				rows.push_back(info[i]);
+				// A native call's row (self == total == internal time) is part of the calling function's self time already.
+				const bool native = info[i].internal_time == info[i].self_time && info[i].total_time == info[i].self_time && info[i].self_time > 0;
+				if (!native) {
+					script_us += info[i].self_time;
+				}
+			}
+		}
+	}
+	if (rows.is_empty()) {
+		return;
+	}
+	rows.sort_custom<BySelf>();
+	for (uint32_t r = 0; r < rows.size() && r < 5; r++) {
+		const ScriptLanguage::ProfilingInfo &p = rows[r];
+		profile_frames_file->store_line(vformat("%d,%.3f,%.3f,%d,%.3f,%.3f,%d,\"%s\"", frame, process_ms, script_us / 1000.0, r + 1,
+				p.self_time / 1000.0, p.total_time / 1000.0, p.call_count, String(p.signature).replace("\"", "'")));
+	}
 }
 
 Variant _gpu() {
@@ -292,6 +437,126 @@ Variant _screenshot(const String &p_name, const String &p_path) {
 	return d;
 }
 
+Node *_find(const String &p_path) {
+	SceneTree *tree = _tree();
+	return tree && tree->get_root() ? tree->get_root()->get_node_or_null(NodePath(p_path)) : nullptr;
+}
+
+// A value in Godot's text format (5, 1.5, true, "text", Vector3(1, 2, 3), [1, 2]); anything that doesn't parse is
+// taken as a plain string.
+Variant _parse_value(const String &p_text) {
+	VariantParser::StreamString ss;
+	ss.s = p_text;
+	String err;
+	int line = 0;
+	Variant v;
+	if (VariantParser::parse(&ss, v, err, line) != OK) {
+		return p_text;
+	}
+	return v;
+}
+
+String _short(const Variant &p_value) {
+	String v = String(p_value);
+	return v.length() > 300 ? v.substr(0, 300) + "..." : v;
+}
+
+Variant _set(const Dictionary &p_query) {
+	Dictionary d;
+	Node *n = _find(String(p_query.get("path", "")));
+	const String prop = p_query.get("prop", "");
+	if (!n || prop.is_empty()) {
+		d["error"] = "give /set?path=/root/...&prop=name&value=<Godot text value>";
+		return d;
+	}
+	bool valid = false;
+	n->set(prop, _parse_value(String(p_query.get("value", ""))), &valid);
+	d["ok"] = valid;
+	d["value"] = _short(n->get(prop));
+	return d;
+}
+
+Variant _call(const Dictionary &p_query) {
+	Dictionary d;
+	Node *n = _find(String(p_query.get("path", "")));
+	const String method = p_query.get("method", "");
+	if (!n || method.is_empty()) {
+		d["error"] = "give /call?path=/root/...&method=name&args=[1, \"a\"]";
+		return d;
+	}
+	if (!n->has_method(method)) {
+		d["error"] = vformat("%s has no method %s", String(n->get_path()), method);
+		return d;
+	}
+	const Variant args = _parse_value(String(p_query.get("args", "[]")));
+	if (args.get_type() != Variant::ARRAY) {
+		d["error"] = "args must be an array, e.g. [1, \"a\"]";
+		return d;
+	}
+	d["result"] = _short(n->callv(method, args));
+	return d;
+}
+
+// /input?action=jump&pressed=1[&strength=1], /input?key=W&pressed=1, /input?mouse_motion=dx,dy,
+// /input?mouse_button=1&pressed=1. Goes through Input.parse_input_event, as real input does; needs no focus.
+Variant _input(const Dictionary &p_query) {
+	Dictionary d;
+	const bool pressed = String(p_query.get("pressed", "1")).to_int() != 0;
+	Vector2 center;
+	SceneTree *tree = _tree();
+	if (tree && tree->get_root()) {
+		center = tree->get_root()->get_visible_rect().size / 2.0;
+	}
+	Ref<InputEvent> ev;
+	if (p_query.has("action")) {
+		Ref<InputEventAction> a;
+		a.instantiate();
+		a->set_action(String(p_query["action"]));
+		a->set_pressed(pressed);
+		a->set_strength(p_query.has("strength") ? String(p_query["strength"]).to_float() : (pressed ? 1.0 : 0.0));
+		ev = a;
+	} else if (p_query.has("key")) {
+		const Key k = find_keycode(String(p_query["key"]));
+		if (k == Key::NONE) {
+			d["error"] = "unknown key " + String(p_query["key"]) + " (names as in OS.find_keycode_from_string: W, Space, Shift, Escape...)";
+			return d;
+		}
+		Ref<InputEventKey> e;
+		e.instantiate();
+		e->set_keycode(k);
+		e->set_physical_keycode(k);
+		e->set_pressed(pressed);
+		ev = e;
+	} else if (p_query.has("mouse_motion")) {
+		const Vector<String> xy = String(p_query["mouse_motion"]).split(",");
+		Ref<InputEventMouseMotion> m;
+		m.instantiate();
+		const Vector2 rel(xy.size() > 0 ? xy[0].to_float() : 0.0, xy.size() > 1 ? xy[1].to_float() : 0.0);
+		m->set_relative(rel);
+		m->set_relative_screen_position(rel);
+		m->set_velocity(rel * 60.0);
+		m->set_screen_velocity(rel * 60.0);
+		m->set_position(center);
+		m->set_global_position(center);
+		ev = m;
+	} else if (p_query.has("mouse_button")) {
+		Ref<InputEventMouseButton> b;
+		b.instantiate();
+		b->set_button_index(MouseButton(CLAMP(int(String(p_query["mouse_button"]).to_int()), 1, 9)));
+		b->set_pressed(pressed);
+		b->set_position(center);
+		b->set_global_position(center);
+		ev = b;
+	} else {
+		d["error"] = "give action=, key=, mouse_motion=dx,dy or mouse_button=N (and pressed=0/1)";
+		return d;
+	}
+	Input::get_singleton()->parse_input_event(ev);
+	d["ok"] = true;
+	d["event"] = ev->as_text();
+	return d;
+}
+
 Variant _errors() {
 	Dictionary d;
 	Array list;
@@ -323,25 +588,42 @@ bool _request_allowed(const String &p_request) {
 	return host == "127.0.0.1:" + port || host == "localhost:" + port;
 }
 
-String _answer(const String &p_request) {
-	if (!_request_allowed(p_request)) {
-		return "HTTP/1.0 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden";
-	}
-	// "GET /path?query HTTP/1.x"
+const char *FORBIDDEN = "HTTP/1.0 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden";
+
+// "GET /path?query HTTP/1.x"
+void _parse_request(const String &p_request, String &r_path, Dictionary &r_query) {
 	const String target = p_request.get_slicec('\n', 0).strip_edges().get_slicec(' ', 1);
-	const String path = target.get_slicec('?', 0);
-	Dictionary query;
+	r_path = target.get_slicec('?', 0);
 	if (target.contains_char('?')) {
 		const Vector<String> pairs = target.get_slicec('?', 1).split("&", false);
 		for (const String &kv : pairs) {
-			query[kv.get_slicec('=', 0).uri_decode()] = kv.get_slicec('=', 1).uri_decode();
+			r_query[kv.get_slicec('=', 0).uri_decode()] = kv.get_slicec('=', 1).uri_decode();
 		}
 	}
+}
+
+String _reply(const Variant &p_body) {
+	const CharString json = JSON::stringify(p_body, " ", false).utf8();
+	return "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + itos(json.length()) + "\r\nConnection: close\r\n\r\n" + String::utf8(json.get_data());
+}
+
+String _answer(const String &p_request) {
+	if (!_request_allowed(p_request)) {
+		return FORBIDDEN;
+	}
+	String path;
+	Dictionary query;
+	_parse_request(p_request, path, query);
 	Variant body;
 	if (path == "/" || path == "/help") {
 		Dictionary d;
-		d["endpoints"] = String("/perf, /tree?root=/root&depth=3, /node?path=/root/..., /gpu, /errors, /screenshot?name=<file.png>");
+		d["endpoints"] = String("/perf, /tree?root=/root&depth=3, /node?path=/root/..., /gpu, /errors, /screenshot?name=<file.png>, "
+								"/wait?frames=N or /wait?settled=1[&timeout_frames=N]");
+		d["write_endpoints"] = inspect_write ? String("/set?path=&prop=&value=, /call?path=&method=&args=[...], "
+													  "/input?action=|key=|mouse_motion=dx,dy|mouse_button=N [&pressed=0/1]")
+											 : String("off (start with --inspect-write)");
 		d["inspect_dir"] = _inspect_dir_abs();
+		d["offscreen"] = offscreen;
 		body = d;
 	} else if (path == "/perf") {
 		body = _perf();
@@ -358,17 +640,28 @@ String _answer(const String &p_request) {
 		body = _errors();
 	} else if (path == "/screenshot") {
 		body = _screenshot(String(query.get("name", "")), String(query.get("path", "")));
+	} else if (path == "/set" || path == "/call" || path == "/input") {
+		if (!inspect_write) {
+			Dictionary d;
+			d["error"] = path + " changes the game: start it with --inspect-write as well";
+			body = d;
+		} else if (path == "/set") {
+			body = _set(query);
+		} else if (path == "/call") {
+			body = _call(query);
+		} else {
+			body = _input(query);
+		}
 	} else {
 		Dictionary d;
 		d["error"] = "unknown endpoint " + path + " (see /help)";
 		body = d;
 	}
-	const CharString json = JSON::stringify(body, " ", false).utf8();
-	return "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + itos(json.length()) + "\r\nConnection: close\r\n\r\n" + String::utf8(json.get_data());
+	return _reply(body);
 }
 
-#ifdef MODULE_GDSCRIPT_ENABLED
-void _collect_scripts(const String &p_dir, Vector<String> &r_out) {
+// Every file under p_dir with one of the extensions, skipping dot folders and folders with a .gdignore.
+void _collect_files(const String &p_dir, const Vector<String> &p_extensions, Vector<String> &r_out) {
 	Ref<DirAccess> da = DirAccess::open(p_dir);
 	if (da.is_null() || da->file_exists(".gdignore")) {
 		return;
@@ -380,14 +673,123 @@ void _collect_scripts(const String &p_dir, Vector<String> &r_out) {
 		}
 		const String full = p_dir.path_join(f);
 		if (da->current_is_dir()) {
-			_collect_scripts(full, r_out);
-		} else if (f.get_extension() == "gd") {
+			_collect_files(full, p_extensions, r_out);
+		} else if (p_extensions.has(f.get_extension().to_lower())) {
 			r_out.push_back(full);
 		}
 	}
 	da->list_dir_end();
 }
+
+// --check-scripts / --check-scenes on a project that was never opened (no .godot): run this editor's --import on
+// it first, in a child process, then load the class list and UID cache it wrote. Editor builds only.
+void _ensure_imported(const char *p_tag) {
+	const String class_cache = ProjectSettings::get_singleton()->get_global_class_list_path();
+	const String uid_cache = ResourceUID::get_cache_file();
+	if (FileAccess::exists(class_cache) && FileAccess::exists(uid_cache)) {
+		return;
+	}
+#ifdef TOOLS_ENABLED
+	const String project = ProjectSettings::get_singleton()->get_resource_path();
+	print_line(vformat("%s: no import cache yet (.godot); importing the project first (--headless --import)...", p_tag));
+	List<String> args;
+	args.push_back("--headless");
+	args.push_back("--path");
+	args.push_back(project);
+	args.push_back("--import");
+	int code = -1;
+	const uint64_t t0 = OS::get_singleton()->get_ticks_msec();
+	const Error err = OS::get_singleton()->execute(OS::get_singleton()->get_executable_path(), args, nullptr, &code);
+	print_line(vformat("%s: import finished (exit code %d, %d ms).", p_tag, code, OS::get_singleton()->get_ticks_msec() - t0));
+	if (err != OK) {
+		print_line(vformat("%s warning: couldn't run the import (%s).", p_tag, error_names[err]));
+	}
+	if (FileAccess::exists(class_cache)) {
+		ProjectSettings::get_singleton()->refresh_global_class_list();
+	}
+	if (FileAccess::exists(uid_cache)) {
+		ResourceUID::get_singleton()->load_from_cache(false);
+	}
 #endif
+	if (!FileAccess::exists(class_cache)) {
+		// class_name lookups come from this cache: without it every script that names a global class "fails".
+		print_line(vformat("%s warning: no global class cache (%s); import the project first (open it in the editor, "
+						   "or --headless --import), or class_name lookups report false errors.",
+				p_tag, class_cache));
+	}
+}
+
+// Errors and warnings printed while --check-scenes loads a file, kept to report against that file.
+class CaptureLogger : public Logger {
+public:
+	Mutex mutex;
+	bool active = false;
+	LocalVector<String> messages;
+
+	virtual void logv(const char *p_format, va_list p_list, bool p_err) override {}
+	virtual void log_error(const char *p_function, const char *p_file, int p_line, const char *p_code, const char *p_rationale, bool p_editor_notify, ErrorType p_type, const Vector<Ref<ScriptBacktrace>> &p_script_backtraces) override {
+		MutexLock lock(mutex);
+		if (!active) {
+			return;
+		}
+		const String rationale = String::utf8(p_rationale ? p_rationale : "");
+		String msg = rationale.is_empty() ? String::utf8(p_code ? p_code : "") : rationale;
+		msg = (p_type == ERR_WARNING ? "warning: " : "error: ") + msg.strip_edges().replace("\n", " ");
+		if (!messages.has(msg)) {
+			messages.push_back(msg);
+		}
+	}
+};
+
+bool _script_has_method(const Ref<Script> &p_script, const StringName &p_method) {
+	for (Ref<Script> s = p_script; s.is_valid(); s = s->get_base_script()) {
+		if (s->has_method(p_method)) {
+			return true;
+		}
+	}
+	return ClassDB::has_method(p_script->get_instance_base_type(), p_method);
+}
+
+// What the loader can't see on its own: node types this build doesn't have, and signal connections to methods the
+// target doesn't have (only for targets whose type or script is in this scene's own file).
+void _check_scene_state(const Ref<SceneState> &p_state, LocalVector<String> &r_errors) {
+	HashMap<String, int> by_path;
+	LocalVector<Ref<Script>> scripts;
+	scripts.resize(p_state->get_node_count());
+	for (int i = 0; i < p_state->get_node_count(); i++) {
+		by_path[String(p_state->get_node_path(i))] = i;
+		const StringName type = p_state->get_node_type(i);
+		if (type != StringName() && !ClassDB::class_exists(type)) {
+			r_errors.push_back(vformat("error: node %s has type %s, which this engine doesn't have", String(p_state->get_node_path(i)), type));
+		}
+		for (int j = 0; j < p_state->get_node_property_count(i); j++) {
+			if (p_state->get_node_property_name(i, j) == CoreStringName(script)) {
+				scripts[i] = p_state->get_node_property_value(i, j);
+			}
+		}
+	}
+	for (int c = 0; c < p_state->get_connection_count(); c++) {
+		const String target = String(p_state->get_connection_target(c));
+		const StringName method = p_state->get_connection_method(c);
+		if (!by_path.has(target)) {
+			continue;
+		}
+		const int i = by_path[target];
+		bool known = true;
+		bool has = false;
+		if (scripts[i].is_valid()) {
+			has = _script_has_method(scripts[i], method);
+		} else if (p_state->get_node_type(i) != StringName() && p_state->get_node_instance(i).is_null()) {
+			has = ClassDB::has_method(p_state->get_node_type(i), method);
+		} else {
+			known = false; // An instanced or inherited node: its script lives in another file.
+		}
+		if (known && !has) {
+			r_errors.push_back(vformat("error: signal %s of %s is connected to %s.%s(), which doesn't exist",
+					p_state->get_connection_signal(c), String(p_state->get_connection_source(c)), target, method));
+		}
+	}
+}
 
 } // namespace
 
@@ -407,6 +809,26 @@ void ConceptTools::set_inspect_dir(const String &p_dir) {
 	inspect_dir = p_dir;
 }
 
+void ConceptTools::set_inspect_write(bool p_enabled) {
+	inspect_write = p_enabled;
+}
+
+void ConceptTools::set_log_json_prints(bool p_enabled) {
+	log_json_prints = p_enabled;
+}
+
+void ConceptTools::set_profile_frames_path(const String &p_path) {
+	profile_frames_path = p_path;
+}
+
+void ConceptTools::set_offscreen(bool p_enabled) {
+	offscreen = p_enabled;
+}
+
+bool ConceptTools::is_offscreen() {
+	return offscreen;
+}
+
 void ConceptTools::install_logger() {
 	if (log_json_path.is_empty() && inspect_port == 0) {
 		return;
@@ -416,17 +838,34 @@ void ConceptTools::install_logger() {
 }
 
 void ConceptTools::on_start() {
-	if (!profile_path.is_empty()) {
+	if (!profile_path.is_empty() || !profile_frames_path.is_empty()) {
 		for (int i = 0; i < ScriptServer::get_language_count(); i++) {
 			ScriptServer::get_language(i)->profiling_set_save_native_calls(true);
 			ScriptServer::get_language(i)->profiling_start();
 		}
-		print_line("Concept: GDScript profiling on; written to " + profile_path + " on exit.");
+		if (!profile_path.is_empty()) {
+			print_line("Concept: GDScript profiling on; written to " + profile_path + " on exit.");
+		}
+	}
+	if (!profile_frames_path.is_empty()) {
+		profile_frames_file = FileAccess::open(profile_frames_path, FileAccess::WRITE);
+		if (profile_frames_file.is_valid()) {
+			profile_frames_file->store_line("frame,process_ms,script_ms,rank,self_ms,total_ms,calls,function");
+			print_line("Concept: per-frame GDScript profile (top 5 a frame) written to " + profile_frames_path + ".");
+		} else {
+			ERR_PRINT("Concept: couldn't open " + profile_frames_path + " for --profile-gdscript-frames.");
+		}
+	}
+	if (offscreen) {
+		print_line("Concept: offscreen: the window is never shown and never takes focus or the mouse; frames are drawn but not presented.");
+	}
+	if (inspect_write && inspect_port <= 0) {
+		WARN_PRINT("Concept: --inspect-write does nothing without --inspect <port>.");
 	}
 	if (inspect_port > 0) {
 		inspect_server.instantiate();
 		if (inspect_server->listen(inspect_port, IPAddress("127.0.0.1")) == OK) {
-			print_line(vformat("Concept: inspector on http://127.0.0.1:%d/ (read-only).", inspect_port));
+			print_line(vformat("Concept: inspector on http://127.0.0.1:%d/ (%s).", inspect_port, inspect_write ? "with /set /call /input" : "read-only"));
 		} else {
 			ERR_PRINT(vformat("Concept: the inspector couldn't listen on 127.0.0.1:%d (in use?).", inspect_port));
 			inspect_server.unref();
@@ -435,6 +874,10 @@ void ConceptTools::on_start() {
 }
 
 void ConceptTools::iteration() {
+	if (inspect_port > 0 || offscreen || !log_json_path.is_empty() || !profile_path.is_empty() || profile_frames_file.is_valid()) {
+		_track_pipelines();
+	}
+	_profile_frame();
 	if (inspect_server.is_null()) {
 		return;
 	}
@@ -460,12 +903,42 @@ void ConceptTools::iteration() {
 				c.peer->get_partial_data(buf.ptrw(), avail, got);
 				c.request += String::utf8((const char *)buf.ptr(), got);
 			}
-			if (c.request.contains("\r\n\r\n") || c.request.contains("\n\n")) {
-				c.reply = _answer(c.request).utf8();
-				c.sent = 0;
-				c.replying = true;
+			if (!c.waiting && (c.request.contains("\r\n\r\n") || c.request.contains("\n\n"))) {
+				String path;
+				Dictionary query;
+				_parse_request(c.request, path, query);
+				if (path == "/wait" && _request_allowed(c.request)) {
+					const uint64_t frame = Engine::get_singleton()->get_process_frames();
+					c.waiting = true;
+					c.wait_start = frame;
+					c.wait_settled = String(query.get("settled", "0")).to_int() != 0;
+					c.wait_frame = frame + CLAMP(String(query.get("frames", "0")).to_int(), 0, 100000);
+					c.wait_deadline = frame + CLAMP(String(query.get("timeout_frames", "3600")).to_int(), 1, 1000000);
+				} else {
+					c.reply = _answer(c.request).utf8();
+					c.sent = 0;
+					c.replying = true;
+				}
 			} else if (c.request.length() > 8192) {
 				done = true;
+			}
+			if (c.waiting) {
+				const uint64_t frame = Engine::get_singleton()->get_process_frames();
+				const bool reached = frame >= c.wait_frame && (!c.wait_settled || pipelines_settled);
+				if (reached || frame >= c.wait_deadline) {
+					Dictionary d;
+					d["frame"] = frame;
+					d["waited_frames"] = frame - c.wait_start;
+					d["pipelines_settled"] = pipelines_settled;
+					d["pipelines_compiled"] = pipelines_compiled;
+					d["timed_out"] = !reached;
+					c.reply = _reply(d).utf8();
+					c.sent = 0;
+					c.replying = true;
+					c.waiting = false;
+				} else {
+					c.since = OS::get_singleton()->get_ticks_msec(); // A wait isn't a stalled client.
+				}
 			}
 		}
 		if (!done && c.replying) {
@@ -488,6 +961,10 @@ void ConceptTools::iteration() {
 void ConceptTools::on_cleanup() {
 	if (json_logger) {
 		json_logger->close();
+	}
+	if (profile_frames_file.is_valid()) {
+		profile_frames_file->flush();
+		profile_frames_file.unref();
 	}
 	if (inspect_server.is_valid()) {
 		for (InspectClient &c : inspect_clients) {
@@ -531,13 +1008,9 @@ void ConceptTools::on_cleanup() {
 
 int ConceptTools::check_scripts(bool p_warnings) {
 #ifdef MODULE_GDSCRIPT_ENABLED
-	if (!FileAccess::exists(ProjectSettings::get_singleton()->get_global_class_list_path())) {
-		// class_name lookups come from this cache: without it every script that names a global class "fails".
-		print_line("CHECK_SCRIPTS warning: no global class cache (" + ProjectSettings::get_singleton()->get_global_class_list_path() +
-				"); import the project first (--headless --import), or class_name lookups report false errors.");
-	}
+	_ensure_imported("CHECK_SCRIPTS");
 	Vector<String> files;
-	_collect_scripts("res://", files);
+	_collect_files("res://", { "gd" }, files);
 	int errors = 0;
 	int warnings = 0;
 	int bad_files = 0;
@@ -574,17 +1047,110 @@ int ConceptTools::check_scripts(bool p_warnings) {
 #endif
 }
 
+int ConceptTools::check_scenes() {
+	_ensure_imported("CHECK_SCENES");
+	Vector<String> files;
+	_collect_files("res://", { "tscn", "scn", "tres", "res" }, files);
+	// Scripts compile as their scenes load, and autoload names are globals they use. The game registers those when it
+	// creates the autoload nodes, which a check never does: register the names as the editor does (no node).
+	for (const KeyValue<StringName, ProjectSettings::AutoloadInfo> &E : ProjectSettings::get_singleton()->get_autoload_list()) {
+		if (E.value.is_singleton) {
+			for (int i = 0; i < ScriptServer::get_language_count(); i++) {
+				ScriptServer::get_language(i)->add_named_global_constant(E.key, Variant());
+			}
+		}
+	}
+	CaptureLogger *capture = memnew(CaptureLogger);
+	OS::get_singleton()->add_logger(capture); // The OS owns it from here (it stays inactive after this).
+	int errors = 0;
+	int warnings = 0;
+	int bad_files = 0;
+	const uint64_t t0 = OS::get_singleton()->get_ticks_msec();
+	for (const String &path : files) {
+		LocalVector<String> found;
+		// Dependencies: "uid://...::<type>::<path>" or a plain path. A UID that no longer resolves but whose path
+		// still exists loads (with a warning); one whose path is gone too doesn't.
+		List<String> deps;
+		ResourceLoader::get_dependencies(path, &deps);
+		for (const String &dep : deps) {
+			const Vector<String> parts = dep.split("::");
+			const String first = parts[0];
+			const String fallback = parts.size() >= 3 ? parts[parts.size() - 1] : String();
+			if (first.begins_with("uid://")) {
+				const ResourceUID::ID id = ResourceUID::get_singleton()->text_to_id(first);
+				if (id != ResourceUID::INVALID_ID && ResourceUID::get_singleton()->has_id(id) && ResourceLoader::exists(ResourceUID::get_singleton()->get_id_path(id))) {
+					continue;
+				}
+				if (!fallback.is_empty() && ResourceLoader::exists(fallback)) {
+					found.push_back(vformat("warning: %s no longer resolves; loads from its old path %s (re-save the file to fix)", first, fallback));
+				} else {
+					found.push_back(vformat("error: missing dependency %s%s", first, fallback.is_empty() ? String() : " (" + fallback + ")"));
+				}
+			} else if (!ResourceLoader::exists(first)) {
+				found.push_back("error: missing dependency " + first);
+			}
+		}
+		{
+			MutexLock lock(capture->mutex);
+			capture->messages.clear();
+			capture->active = true;
+		}
+		Error err = OK;
+		Ref<Resource> res = ResourceLoader::load(path, "", ResourceFormatLoader::CACHE_MODE_REUSE, &err);
+		{
+			MutexLock lock(capture->mutex);
+			capture->active = false;
+			for (const String &m : capture->messages) {
+				found.push_back(m);
+			}
+		}
+		if (res.is_null()) {
+			found.push_back(vformat("error: failed to load (%s)", error_names[err]));
+		} else {
+			Ref<PackedScene> scene = res;
+			if (scene.is_valid() && scene->get_state().is_valid()) {
+				_check_scene_state(scene->get_state(), found);
+			}
+		}
+		const int before = errors;
+		for (const String &m : found) {
+			print_line(path + ": " + m);
+			if (m.begins_with("error:")) {
+				errors++;
+			} else {
+				warnings++;
+			}
+		}
+		if (errors > before) {
+			bad_files++;
+		}
+	}
+	print_line(vformat("CHECK_SCENES %d files, %d errors in %d files, %d warnings, %d ms", files.size(), errors, bad_files, warnings,
+			OS::get_singleton()->get_ticks_msec() - t0));
+	return errors > 0 ? EXIT_FAILURE : EXIT_SUCCESS;
+}
+
 #else // !DEBUG_ENABLED: release templates have none of it.
 
 void ConceptTools::set_log_json(const String &p_path) {}
 void ConceptTools::set_profile_path(const String &p_path) {}
 void ConceptTools::set_inspect_port(int p_port) {}
 void ConceptTools::set_inspect_dir(const String &p_dir) {}
+void ConceptTools::set_inspect_write(bool p_enabled) {}
+void ConceptTools::set_log_json_prints(bool p_enabled) {}
+void ConceptTools::set_profile_frames_path(const String &p_path) {}
+void ConceptTools::set_offscreen(bool p_enabled) {}
+bool ConceptTools::is_offscreen() {
+	return false;
+}
 void ConceptTools::install_logger() {}
 void ConceptTools::on_start() {}
 void ConceptTools::iteration() {}
 void ConceptTools::on_cleanup() {}
 int ConceptTools::check_scripts(bool p_warnings) {
+	return 1;
+}
+int ConceptTools::check_scenes() {
 	return 1;
 }
 

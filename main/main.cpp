@@ -527,6 +527,11 @@ void Main::print_help(const char *p_binary) {
 	print_help_option("--inspect <port>", "[Concept] JSON view of the running game on http://127.0.0.1:<port>/ (/perf /tree /node /gpu /errors /screenshot). /node reads properties through their getters, so script getters run.\n", CLI_OPTION_AVAILABILITY_TEMPLATE_DEBUG);
 	print_help_option("--inspect-dir <dir>", "[Concept] The only folder --inspect's /screenshot writes to (default user://inspect).\n", CLI_OPTION_AVAILABILITY_TEMPLATE_DEBUG);
 	print_help_option("--check-scripts", "[Concept] Type-check every .gd in the project; errors as path:line:col; exit 1 on any (--check-scripts-warnings: warnings too).\n", CLI_OPTION_AVAILABILITY_TEMPLATE_DEBUG);
+	print_help_option("--check-scenes", "[Concept] Load every .tscn/.scn/.tres/.res: missing dependencies, load errors, unknown node types, connections to missing methods; exit 1 on any.\n", CLI_OPTION_AVAILABILITY_TEMPLATE_DEBUG);
+	print_help_option("--inspect-write", "[Concept] With --inspect: adds /set, /call and /input, which change the running game.\n", CLI_OPTION_AVAILABILITY_TEMPLATE_DEBUG);
+	print_help_option("--log-json-prints", "[Concept] With --log-json: print() and printerr() lines go in the file too.\n", CLI_OPTION_AVAILABILITY_TEMPLATE_DEBUG);
+	print_help_option("--profile-gdscript-frames <file>", "[Concept] CSV of the 5 GDScript functions with the most self time in every frame.\n", CLI_OPTION_AVAILABILITY_TEMPLATE_DEBUG);
+	print_help_option("--offscreen", "[Concept] Real rendering, but the window is never shown and never takes focus or the mouse; frames are drawn, not presented.\n", CLI_OPTION_AVAILABILITY_TEMPLATE_DEBUG);
 	print_help_option("--quit-after <int>", "Quit after the given number of iterations. Set to 0 to disable.\n");
 	print_help_option("-l, --language <locale>", "Use a specific locale (<locale> being a two-letter code).\n");
 #if defined(OVERRIDE_PATH_ENABLED)
@@ -1943,17 +1948,27 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 				OS::get_singleton()->print("Missing fixed-fps argument, aborting.\n");
 				goto error;
 			}
-		} else if (arg == "--check-scripts" || arg == "--check-scripts-warnings") { // Concept Engine (concept_tools.h).
+		} else if (arg == "--inspect-write" || arg == "--log-json-prints" || arg == "--offscreen") { // Concept Engine tools (concept_tools.h).
+			if (arg == "--inspect-write") {
+				ConceptTools::set_inspect_write(true);
+			} else if (arg == "--log-json-prints") {
+				ConceptTools::set_log_json_prints(true);
+			} else {
+				ConceptTools::set_offscreen(true);
+			}
+		} else if (arg == "--check-scripts" || arg == "--check-scripts-warnings" || arg == "--check-scenes") { // Concept Engine (concept_tools.h).
 			// A type check needs no window, GPU or audio; Main::start() runs it (the argument goes on to main_args).
 			audio_driver = NULL_AUDIO_DRIVER;
 			display_driver = NULL_DISPLAY_DRIVER;
 			main_args.push_back(arg);
-		} else if (arg == "--log-json" || arg == "--profile-gdscript" || arg == "--inspect" || arg == "--inspect-dir") { // Concept Engine tools (concept_tools.h).
+		} else if (arg == "--log-json" || arg == "--profile-gdscript" || arg == "--profile-gdscript-frames" || arg == "--inspect" || arg == "--inspect-dir") { // Concept Engine tools (concept_tools.h).
 			if (N) {
 				if (arg == "--log-json") {
 					ConceptTools::set_log_json(N->get());
 				} else if (arg == "--profile-gdscript") {
 					ConceptTools::set_profile_path(N->get());
+				} else if (arg == "--profile-gdscript-frames") {
+					ConceptTools::set_profile_frames_path(N->get());
 				} else if (arg == "--inspect-dir") {
 					ConceptTools::set_inspect_dir(N->get());
 				} else {
@@ -4093,6 +4108,7 @@ int Main::start() {
 
 	bool has_icon = false;
 	int concept_check_scripts = 0; // 1: --check-scripts, 2: --check-scripts-warnings
+	bool concept_check_scenes = false; // --check-scenes
 	String positional_arg;
 	String game_path;
 	String script;
@@ -4132,6 +4148,8 @@ int Main::start() {
 			concept_check_scripts = 1;
 		} else if (E->get() == "--check-scripts-warnings") {
 			concept_check_scripts = 2;
+		} else if (E->get() == "--check-scenes") {
+			concept_check_scenes = true;
 #ifdef TOOLS_ENABLED
 		} else if (E->get() == "--no-docbase") {
 			gen_flags.set_flag(DocTools::GENERATE_FLAG_SKIP_BASIC_TYPES);
@@ -4259,8 +4277,15 @@ int Main::start() {
 		minimum_time_msec = 0;
 	}
 
-	if (concept_check_scripts) {
-		OS::get_singleton()->set_exit_code(ConceptTools::check_scripts(concept_check_scripts == 2));
+	if (concept_check_scripts || concept_check_scenes) {
+		int code = EXIT_SUCCESS;
+		if (concept_check_scripts && ConceptTools::check_scripts(concept_check_scripts == 2) != EXIT_SUCCESS) {
+			code = EXIT_FAILURE;
+		}
+		if (concept_check_scenes && ConceptTools::check_scenes() != EXIT_SUCCESS) {
+			code = EXIT_FAILURE;
+		}
+		OS::get_singleton()->set_exit_code(code);
 		return EXIT_SUCCESS; // Main::start's EXIT_SUCCESS means "go on"; with no main loop set, the run ends with the code above.
 	}
 
@@ -5182,8 +5207,14 @@ bool Main::iteration() {
 	bool wants_present = (DisplayServer::get_singleton()->can_any_window_draw() ||
 								 DisplayServer::get_singleton()->has_additional_outputs()) &&
 			RenderingServer::get_singleton()->is_render_loop_enabled();
+	// Concept Engine --offscreen: every frame is drawn (viewport textures, screenshots, movie frames) but never
+	// presented, so nothing waits on the hidden window's swapchain or vsync.
+	const bool concept_offscreen = ConceptTools::is_offscreen() && RenderingServer::get_singleton()->is_render_loop_enabled();
+	if (concept_offscreen) {
+		wants_present = false;
+	}
 
-	if (wants_present || has_pending_resources_for_processing) {
+	if (wants_present || concept_offscreen || has_pending_resources_for_processing) {
 		wants_present |= force_redraw_requested;
 		if ((!force_redraw_requested) && OS::get_singleton()->is_in_low_processor_usage_mode()) {
 			if (RenderingServer::get_singleton()->has_changed()) {

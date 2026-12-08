@@ -2413,6 +2413,10 @@ int GDScriptLanguage::profiling_get_frame_data(ProfilingInfo *r_info_arr, int p_
 			r_info_arr[current].self_time = func.profile.last_frame_self_time;
 			r_info_arr[current].total_time = func.profile.last_frame_total_time;
 			r_info_arr[current].signature = func.profile.signature;
+			if (func.profile.signature.is_empty()) {
+				// Concept Engine: as in profiling_get_accumulated_data, for --profile-gdscript-frames without a debugger.
+				r_info_arr[current].signature = String(func.get_source()) + "::" + itos(func._initial_line) + "::" + String(func.get_name());
+			}
 			current++;
 
 			int nat_time = 0;

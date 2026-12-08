@@ -48,6 +48,7 @@
 #include "drivers/windows/ip_windows.h"
 #include "drivers/windows/net_socket_winsock.h"
 #include "drivers/windows/thread_windows.h"
+#include "main/concept_tools.h"
 #include "main/main.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/text/text_server.h"
@@ -247,6 +248,11 @@ BOOL WINAPI HandlerRoutine(_In_ DWORD dwCtrlType) {
 }
 
 void OS_Windows::alert(const String &p_alert, const String &p_title) {
+	if (ConceptTools::is_offscreen()) {
+		// Concept Engine --offscreen: a message box takes focus; print it instead.
+		ERR_PRINT(p_title + ": " + p_alert);
+		return;
+	}
 	MessageBoxW(nullptr, (LPCWSTR)(p_alert.utf16().get_data()), (LPCWSTR)(p_title.utf16().get_data()), MB_OK | MB_ICONEXCLAMATION | MB_TASKMODAL);
 }
 

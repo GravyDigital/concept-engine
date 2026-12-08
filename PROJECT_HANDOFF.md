@@ -365,7 +365,48 @@ templates compile empty stubs. Each one is off unless its flag is given.
 | --- | --- |
 | `--check-scripts` | Parses and type-checks every `.gd` under `res://` (skipping `.gdignore` and dot folders). Prints `path:line:col: error: msg`, then `CHECK_SCRIPTS <files>, <errors> ...`. Exits 1 on any error. Implies headless (no window, no audio). Warns if the global class cache is missing (open the project in the editor once). |
 | `--check-scripts-warnings` | The same, with warnings printed too. |
+| `--check-scenes` | Loads every `.tscn`/`.scn`/`.tres`/`.res` under `res://`. Prints `path: error: msg` for missing dependencies, errors while loading, node types this build doesn't have, and signal connections to methods the target's script or class doesn't have (only for targets defined in that file; instanced and inherited nodes are skipped). A UID that no longer resolves but whose old path still loads is a warning. Then `CHECK_SCENES <files>, <errors> ...`; exits 1 on any error. Implies headless. Registers the autoload names as globals first (as the editor does), so scripts that use them compile. Can be combined with `--check-scripts`. Load errors are also printed by the engine as usual, so grep for `: error:`. |
 | `--log-json <file>` | Writes every error and warning as one JSON line: time_ms, frame, type, message, code, function, file, line, and the script stack. |
+| `--log-json-prints` | With `--log-json`: `print()` and `printerr()` lines go in the same file, in order (`type` `print` / `printerr`; not flushed per line, errors still are). |
 | `--profile-gdscript <file>` | Turns on every script language's profiler, native calls included. On exit it writes a CSV of self_ms, total_ms, calls, self_us_per_call and function, sorted by self time. |
+| `--profile-gdscript-frames <file>` | Per frame: the 5 functions with the most self time, as CSV `frame,process_ms,script_ms,rank,self_ms,total_ms,calls,function`. Frames where no script ran are left out. `script_ms` sums the script functions' self time; rows for native calls (`Class.method`) are part of their caller's time and aren't added again. `process_ms` is only the `_process` step, so frames where scripts ran elsewhere (frame 1 holds all of start-up, scene loads, physics) can show `script_ms` above it. Shows a single slow frame that the totals hide. Can be used with or without `--profile-gdscript`. |
 | `--inspect <port>` | A read-only HTTP/JSON server on 127.0.0.1, polled on the main thread. Endpoints: `/perf`, `/tree?root=&depth=`, `/node?path=` (arrays over 64 elements are summarised), `/gpu` (turns on render-time measurement per viewport), `/errors` (the last 200, also kept without `--log-json`), `/screenshot?name=<file.png>` (saved in the inspect folder; `path=` is accepted only inside it), `/help`. Requests must carry `Host: 127.0.0.1:<port>` or `localhost:<port>` and no `Origin` header, so a web page can't reach it (DNS rebinding). Replies are sent without blocking the main thread. |
 | `--inspect-dir <dir>` | Folder for `/screenshot`. Default: `user://inspect`. |
+| `--inspect-write` | With `--inspect`: adds `/set?path=&prop=&value=`, `/call?path=&method=&args=[...]` and `/input?action=\|key=\|mouse_motion=dx,dy\|mouse_button=N[&pressed=0/1]`. Values are in Godot's text format (`5`, `true`, `Vector3(1, 2, 3)`, `"text"`); anything that doesn't parse is a string. Input goes through `Input.parse_input_event`, so it needs no focus. Without the flag these endpoints answer with an error. Same Host/Origin checks as the rest. |
+| `/wait` (always on with `--inspect`) | `/wait?frames=N` answers after N more frames; `/wait?settled=1` answers once pipelines have settled (below); `timeout_frames` (default 3600). Lets a tool do "send input, wait 30 frames, screenshot". |
+| `--offscreen` | Real rendering with no visible window. See below. |
+
+**Pipeline settle signal.** With any of `--inspect`, `--offscreen`, `--log-json` or `--profile-gdscript[-frames]`, the engine
+counts compiled pipelines every frame (`RenderingServer.get_rendering_info(RENDERING_INFO_PIPELINE_COMPILATIONS_*)`,
+all five sources). When none has been compiled for 60 frames and 1 s it prints
+`CONCEPT_PIPELINES_SETTLED frame N, T ms, P pipelines compiled`, and again each time it settles after new compiles (a
+loading screen can settle before the level appears: use the last line before the frames you measure). `/perf` has
+`pipelines_compiled`, `pipelines_settled` and `frames_since_pipeline_compile`. Nothing waits: the game runs as usual.
+
+**`--offscreen`** (Windows; `main/concept_tools.*`, `platform/windows/display_server_windows.cpp`, `main/main.cpp`).
+- The window and Vulkan device are created as usual, but the window style never has `WS_VISIBLE`, and gets
+  `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` (no taskbar or Alt-Tab entry). In `display_server_windows.cpp`, macros after
+  the includes turn `ShowWindow`, `SetForegroundWindow`, `SetFocus`, `FlashWindowEx`, `SetCursorPos`, `ClipCursor`,
+  `SetCapture` and `SetCursor` into no-ops under the flag, so no code path can show it, focus it or grab the mouse.
+- Nothing else can take focus either: `SetWindowPos` always gets `SWP_NOACTIVATE` and never `SWP_SHOWWINDOW`;
+  `OS.alert()` and the engine's start-up error boxes (`MessageBoxW`) are printed as errors instead; native dialogs
+  (`DisplayServer.dialog_show`, `dialog_input_text`, native file dialogs) return `ERR_UNAVAILABLE`, and
+  `has_feature(FEATURE_NATIVE_DIALOG*)` is false, so `FileDialog` and `AcceptDialog` use Godot's own (embedded,
+  invisible) windows. Only a console window opened by whatever launches the exe is outside the engine's control.
+- `Input.mouse_mode` still reports what the game set (`CAPTURED` stays `CAPTURED`); only the system cursor is left
+  alone. The window never has focus, so game code that checks `has_focus()` sees false.
+- `Main::iteration` draws every frame with `RenderingServer.draw(false)`: viewports render, the screen blit and
+  present are skipped. Screenshots (`/screenshot`, `get_texture().get_image()`) and `--write-movie` work. No vsync:
+  frames run uncapped unless `--max-fps` is given.
+- Window mode changes (fullscreen, maximise) still resize the hidden window, which changes the render size. Pass
+  `--resolution WxH` and keep the game windowed for repeatable runs.
+- Tested 2026-12-08 on ConceptTest (Streamline loaded, menu scene) and with a script that calls every popup, focus,
+  mouse and window-mode function: the foreground window and cursor clip never changed. Not yet tested: DLSS/Reflex
+  actually active without presents, and other platforms (they ignore the window part; the
+  draw-without-present part still applies).
+- Off unless given; release templates compile it out.
+
+**`--check-scripts` / `--check-scenes` on a project never opened.** When `.godot/global_script_class_cache.cfg` or the
+UID cache is missing, an editor build runs itself with `--headless --path <project> --import` first (a child
+process; the time is printed), then loads the class list and UID cache it wrote. Debug templates can't import, so
+they only warn.
