@@ -3809,6 +3809,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF_BASIC(PropertyInfo(Variant::FLOAT, "rendering/scaling_3d/scale", PROPERTY_HINT_RANGE, "0.1,2.0,0.0001"), 1.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/scaling_3d/fsr_sharpness", PROPERTY_HINT_RANGE, "0,2,0.01"), 0.2f);
 	GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "rendering/scaling_3d/dlss_preset", PROPERTY_HINT_ENUM, "Default (Transformer K/L/M):0,Transformer K:1,Preset J:2"), 0);
+	GLOBAL_DEF_BASIC(PropertyInfo(Variant::FLOAT, "rendering/scaling_3d/dlss_sharpness", PROPERTY_HINT_RANGE, "0.0,1.0,0.05"), 0.55f);
 
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/textures/default_filters/texture_mipmap_bias", PROPERTY_HINT_RANGE, "-2,2,0.001"), 0.0f);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/textures/decals/filter", PROPERTY_HINT_ENUM, "Nearest (Fast),Linear (Fast),Nearest Mipmap (Fast),Linear Mipmap (Fast),Nearest Mipmap Anisotropic (Average),Linear Mipmap Anisotropic (Average)"), RSE::DECAL_FILTER_LINEAR_MIPMAPS);

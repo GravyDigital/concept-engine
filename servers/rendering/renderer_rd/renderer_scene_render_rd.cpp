@@ -733,6 +733,16 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 
 	RID render_target = rb->get_render_target();
 	RID color_texture = use_upscaled_texture ? rb->get_upscaled_texture() : rb->get_internal_texture();
+#ifdef STREAMLINE_ENABLED
+	if (dlss_dispatched && fsr != nullptr && can_use_storage && rb->get_view_count() == 1) {
+		float dlss_sharpness = ProjectSettings::get_singleton()
+				? float(ProjectSettings::get_singleton()->get_setting("rendering/scaling_3d/dlss_sharpness", 0.5f))
+				: 0.5f;
+		if (dlss_sharpness > 0.01f) {
+			color_texture = fsr->sharpen_rcas(rb, color_texture, dlss_sharpness);
+		}
+	}
+#endif
 	Size2i color_size = use_upscaled_texture ? target_size : rb->get_internal_size();
 
 	bool dest_is_msaa_2d = rb->get_view_count() == 1 && texture_storage->render_target_get_msaa(render_target) != RSE::VIEWPORT_MSAA_DISABLED;

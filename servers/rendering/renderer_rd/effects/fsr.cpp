@@ -124,3 +124,61 @@ void FSR::process(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_rd_te
 
 	RD::get_singleton()->compute_list_end();
 }
+
+RID FSR::sharpen_rcas(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_rd_texture, float p_sharpness_01) {
+	if (p_render_buffers.is_null() || p_source_rd_texture.is_null() || p_sharpness_01 <= 0.01f) {
+		return p_source_rd_texture;
+	}
+	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
+	MaterialStorage *material_storage = MaterialStorage::get_singleton();
+	if (!uniform_set_cache || !material_storage) {
+		return p_source_rd_texture;
+	}
+
+	Size2i target_size = p_render_buffers->get_target_size();
+	if (!p_render_buffers->has_texture(SNAME("FSR"), SNAME("rcas_texture"))) {
+		RD::DataFormat format = p_render_buffers->get_base_data_format();
+		uint32_t usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
+		p_render_buffers->create_texture(SNAME("FSR"), SNAME("rcas_texture"), format, usage_bits, RD::TEXTURE_SAMPLES_1, target_size, 1);
+	}
+	RID rcas_texture = p_render_buffers->get_texture(SNAME("FSR"), SNAME("rcas_texture"));
+	if (rcas_texture.is_null()) {
+		return p_source_rd_texture;
+	}
+
+	RID shader = fsr_shader.version_get_shader(shader_version, 0);
+	if (shader.is_null()) {
+		return p_source_rd_texture;
+	}
+
+	// Map user sharpness [0.0..1.0] to AMD RCAS stops [1.6 = off .. 0.0 = max] (0.55 -> ~0.32 stops: crisp, zero ringing).
+	float s = CLAMP(p_sharpness_01, 0.0f, 1.0f);
+	float rcas_stops = (1.0f - s) * (1.0f - s) * 1.6f;
+
+	FSRUpscalePushConstant push_constant{};
+	push_constant.resolution_width = float(target_size.width);
+	push_constant.resolution_height = float(target_size.height);
+	push_constant.upscaled_width = float(target_size.width);
+	push_constant.upscaled_height = float(target_size.height);
+	push_constant.sharpness = rcas_stops;
+	push_constant.pass = FSR_UPSCALE_PASS_RCAS;
+
+	RID default_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+	RD::Uniform u_src(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, { default_sampler, p_source_rd_texture });
+	RD::Uniform u_dst(RD::UNIFORM_TYPE_IMAGE, 0, { rcas_texture });
+
+	int dispatch_x = (target_size.x + 15) / 16;
+	int dispatch_y = (target_size.y + 15) / 16;
+
+	RD::get_singleton()->draw_command_begin_label("DLSS RCAS Sharpen");
+	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, pipeline.get_rid());
+	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, u_src), 0);
+	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 1, u_dst), 1);
+	RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(FSRUpscalePushConstant));
+	RD::get_singleton()->compute_list_dispatch(compute_list, dispatch_x, dispatch_y, 1);
+	RD::get_singleton()->compute_list_end();
+	RD::get_singleton()->draw_command_end_label();
+
+	return rcas_texture;
+}
