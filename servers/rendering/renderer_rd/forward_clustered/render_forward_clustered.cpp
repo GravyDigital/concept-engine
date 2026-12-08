@@ -1609,8 +1609,8 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 	p_render_data->contact_shadows.clear();
 
 	const bool opt_in_contact_shadows = ProjectSettings::get_singleton() && bool(ProjectSettings::get_singleton()->get_setting("rendering/shadows/directional_shadow/contact_shadows", false));
-	const bool opt_in_cache_static_shadows = ProjectSettings::get_singleton() && bool(ProjectSettings::get_singleton()->get_setting("rendering/shadows/directional_shadow/cache_static_casters", true));
-	const bool opt_in_throttle_far_cascades = ProjectSettings::get_singleton() && bool(ProjectSettings::get_singleton()->get_setting("rendering/shadows/directional_shadow/throttle_far_cascades", true));
+	const bool opt_in_cache_static_shadows = ProjectSettings::get_singleton() && bool(ProjectSettings::get_singleton()->get_setting("rendering/shadows/directional_shadow/cache_static_casters", false));
+	const bool opt_in_throttle_far_cascades = ProjectSettings::get_singleton() && bool(ProjectSettings::get_singleton()->get_setting("rendering/shadows/directional_shadow/throttle_far_cascades", false));
 	const bool opt_in_conservative_micro_cull = ProjectSettings::get_singleton() && bool(ProjectSettings::get_singleton()->get_setting("rendering/mesh_lod/conservative_micro_cull", true));
 
 	float lod_distance_multiplier = p_render_data->scene_data->cam_projection.get_lod_multiplier();

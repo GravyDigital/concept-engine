@@ -3787,8 +3787,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF_BASIC("rendering/shadows/directional_shadow/contact_shadows", false);
 	GLOBAL_DEF_BASIC(PropertyInfo(Variant::FLOAT, "rendering/shadows/directional_shadow/contact_shadows_length", PROPERTY_HINT_RANGE, "0.01,1.0,0.01"), 0.15f);
 	GLOBAL_DEF_BASIC(PropertyInfo(Variant::FLOAT, "rendering/shadows/directional_shadow/contact_shadows_bias", PROPERTY_HINT_RANGE, "0.0001,0.05,0.0001"), 0.005f);
-	GLOBAL_DEF_BASIC("rendering/shadows/directional_shadow/cache_static_casters", true);
-	GLOBAL_DEF_BASIC("rendering/shadows/directional_shadow/throttle_far_cascades", true);
+	GLOBAL_DEF_BASIC("rendering/shadows/directional_shadow/cache_static_casters", false);
+	GLOBAL_DEF_BASIC("rendering/shadows/directional_shadow/throttle_far_cascades", false);
 
 	{
 		String mode_hints;
