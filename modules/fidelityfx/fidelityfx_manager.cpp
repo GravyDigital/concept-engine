@@ -1,5 +1,6 @@
 #include "fidelityfx_manager.h"
 
+#include "core/config/engine.h"
 #include "core/io/file_access.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
@@ -142,27 +143,40 @@ void FidelityFXManager::_unload_loader_dll() {
 	loader_module = nullptr;
 }
 
-bool FidelityFXManager::post_vulkan_device_init(void *p_vk_physical_device, void *p_vk_device, void *p_vk_get_device_proc_addr) {
-	// Only the first (main) rendering device is ever bound; local devices created later are skipped.
-	if (init_attempted) {
-		return vulkan_bound && vk_device == p_vk_device;
+bool FidelityFXManager::register_device(void *p_vk_physical_device, void *p_vk_device, void *p_vk_get_device_proc_addr) {
+	// Only the first (main) rendering device; local devices created later are never used. Nothing is loaded
+	// here: the SDK is loaded the first time something asks for FSR 3.1/4 (_ensure_bound), so a project that
+	// never selects it runs exactly as on stock Godot.
+	if (device_registered || bind_attempted.load()) {
+		return device_registered && vk_device == p_vk_device;
 	}
-	init_attempted = true;
-	if (!p_vk_physical_device || !p_vk_device || !p_vk_get_device_proc_addr) {
+	if (!p_vk_physical_device || !p_vk_device || !p_vk_get_device_proc_addr || Engine::get_singleton()->is_project_manager_hint()) {
 		return false;
 	}
-	if (!_load_loader_dll()) {
-		return false;
-	}
-
 	vk_physical_device = p_vk_physical_device;
 	vk_device = p_vk_device;
 	vk_get_device_proc_addr = p_vk_get_device_proc_addr;
+	device_registered = true;
+	return true;
+}
 
-	auto gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(p_vk_get_device_proc_addr);
-	fn_vkDeviceWaitIdle = (void *)gdpa(static_cast<VkDevice>(p_vk_device), "vkDeviceWaitIdle");
-	fn_vkCmdPipelineBarrier = (void *)gdpa(static_cast<VkDevice>(p_vk_device), "vkCmdPipelineBarrier");
-	fn_vkCmdBlitImage = (void *)gdpa(static_cast<VkDevice>(p_vk_device), "vkCmdBlitImage");
+bool FidelityFXManager::_ensure_bound() {
+	if (bind_attempted.load()) {
+		return vulkan_bound.load();
+	}
+	MutexLock lock(bind_mutex);
+	if (bind_attempted.load()) {
+		return vulkan_bound.load();
+	}
+	bind_attempted.store(true);
+	if (!device_registered || !_load_loader_dll()) {
+		return false;
+	}
+
+	auto gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(vk_get_device_proc_addr);
+	fn_vkDeviceWaitIdle = (void *)gdpa(static_cast<VkDevice>(vk_device), "vkDeviceWaitIdle");
+	fn_vkCmdPipelineBarrier = (void *)gdpa(static_cast<VkDevice>(vk_device), "vkCmdPipelineBarrier");
+	fn_vkCmdBlitImage = (void *)gdpa(static_cast<VkDevice>(vk_device), "vkCmdBlitImage");
 
 	VkDeviceContext dev_ctx{};
 	dev_ctx.vkDevice = static_cast<VkDevice>(vk_device);
@@ -175,18 +189,24 @@ bool FidelityFXManager::post_vulkan_device_init(void *p_vk_physical_device, void
 	qv.device = &dev_ctx;
 	uint64_t count = 0;
 	qv.outputCount = &count;
-	fsr3_supported = reinterpret_cast<PfnFfxQuery>(fn_ffxQuery)(nullptr, &qv.header) == FFX_API_RETURN_OK && count > 0 &&
+	const bool supported = reinterpret_cast<PfnFfxQuery>(fn_ffxQuery)(nullptr, &qv.header) == FFX_API_RETURN_OK && count > 0 &&
 			fn_vkCmdPipelineBarrier != nullptr && fn_vkCmdBlitImage != nullptr;
 
-	if (!fsr3_supported) {
+	if (!supported) {
 		print_verbose("FidelityFX: FSR 3.1/4 is not supported on this GPU; FSR 2.2 is used instead.");
-		vk_device = nullptr;
+		fn_vkDeviceWaitIdle = nullptr;
+		fn_vkCmdPipelineBarrier = nullptr;
+		fn_vkCmdBlitImage = nullptr;
 		_unload_loader_dll();
 		return false;
 	}
-	vulkan_bound = true;
+	vulkan_bound.store(true);
 	print_verbose(vformat("FidelityFX: Vulkan device bound (%s).", get_sdk_version()));
 	return true;
+}
+
+bool FidelityFXManager::is_fsr3_supported() {
+	return _ensure_bound();
 }
 
 static FfxApiResource _make_ffx_vk_resource(const FidelityFXManager::VulkanImageResource &p_src, uint32_t p_state) {
@@ -234,6 +254,9 @@ bool FidelityFXManager::prepare_viewport(uint32_t p_viewport_id, const Vector2i 
 	if (vctx.ffx_ctx != nullptr && p_render_size.x <= vctx.max_render_size.x && p_render_size.y <= vctx.max_render_size.y && p_output_size == vctx.output_size) {
 		return true;
 	}
+	if (vctx.ffx_ctx == nullptr && vctx.failed_output_size == p_output_size) {
+		return false; // Creation already failed at this size: don't compile and allocate again every frame.
+	}
 	// Sizes changed: the old context may still be used by frames in flight.
 	_destroy_context_later(vctx.ffx_ctx);
 	vctx.ffx_ctx = nullptr;
@@ -259,10 +282,11 @@ bool FidelityFXManager::prepare_viewport(uint32_t p_viewport_id, const Vector2i 
 	const ffxReturnCode_t rc = reinterpret_cast<PfnFfxCreateContext>(fn_ffxCreateContext)(&new_ctx, &upscale_desc.header, nullptr);
 	if (rc != FFX_API_RETURN_OK || new_ctx == nullptr) {
 		WARN_PRINT_ONCE(vformat("FidelityFX: creating the FSR 3.1/4 context failed (code %d); this viewport uses a plain upscale.", int(rc)));
-		contexts.erase(p_viewport_id);
+		vctx.failed_output_size = p_output_size;
 		return false;
 	}
 	vctx.ffx_ctx = new_ctx;
+	vctx.failed_output_size = Vector2i();
 	vctx.max_render_size = p_output_size;
 	vctx.output_size = p_output_size;
 	return true;
@@ -316,7 +340,8 @@ void FidelityFXManager::_record_fallback_blit(const FSR3DispatchParams &p_params
 
 bool FidelityFXManager::evaluate_fsr3(const FSR3DispatchParams &p_params) {
 	void *ctx_ptr = nullptr;
-	if (is_fsr3_supported() && p_params.vk_command_buffer && p_params.color_in.vk_image && p_params.color_out.vk_image &&
+	// Already bound by prepare_viewport(): never load the SDK inside a command buffer callback.
+	if (vulkan_bound.load() && p_params.vk_command_buffer && p_params.color_in.vk_image && p_params.color_out.vk_image &&
 			p_params.depth.vk_image && p_params.motion_vectors.vk_image) {
 		MutexLock lock(ctx_mutex);
 		const ViewportContext *vctx = contexts.getptr(p_params.viewport_id);
@@ -377,7 +402,7 @@ void FidelityFXManager::queue_free_viewport(uint32_t p_viewport_id) {
 }
 
 void FidelityFXManager::process_deferred_frees() {
-	if (pending_destroys.is_empty()) {
+	if (!vulkan_bound.load()) {
 		return;
 	}
 	const uint64_t frame = RD::get_singleton() ? RD::get_singleton()->get_frames_drawn() : UINT64_MAX;
@@ -399,7 +424,11 @@ void FidelityFXManager::process_deferred_frees() {
 }
 
 void FidelityFXManager::shutdown() {
-	if (vulkan_bound) {
+	MutexLock bind_lock(bind_mutex);
+	// The device is going away: never load the SDK after this.
+	bind_attempted.store(true);
+	device_registered = false;
+	if (vulkan_bound.load()) {
 		if (vk_device != nullptr && fn_vkDeviceWaitIdle != nullptr) {
 			reinterpret_cast<PFN_vkDeviceWaitIdle>(fn_vkDeviceWaitIdle)(static_cast<VkDevice>(vk_device));
 		}
@@ -420,8 +449,7 @@ void FidelityFXManager::shutdown() {
 		}
 		print_verbose("FidelityFX: shut down.");
 	}
-	vulkan_bound = false;
-	fsr3_supported = false;
+	vulkan_bound.store(false);
 	vk_physical_device = nullptr;
 	vk_device = nullptr;
 	vk_get_device_proc_addr = nullptr;

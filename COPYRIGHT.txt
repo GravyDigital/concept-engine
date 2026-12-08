@@ -274,6 +274,11 @@ Comment: etcpak
 Copyright: 2013-2026, Bartosz Taudul
 License: BSD-3-clause
 
+Files: thirdparty/fidelityfx/*
+Comment: AMD FidelityFX SDK (API headers)
+Copyright: 2026, Advanced Micro Devices, Inc.
+License: Expat
+
 Files: thirdparty/fonts/DroidSans*.woff2
 Comment: DroidSans font
 Copyright: 2008, The Android Open Source Project
@@ -441,6 +446,11 @@ Comment: mingw-std-threads
 Copyright: 2016, Mega Limited
 License: BSD-2-clause
 
+Files: thirdparty/mimalloc/*
+Comment: mimalloc
+Copyright: 2018-2025, Microsoft Corporation, Daan Leijen
+License: Expat
+
 Files: thirdparty/miniupnpc/*
 Comment: MiniUPnP Project
 Copyright: 2005-2025, Thomas Bernard
@@ -597,6 +607,11 @@ Files: thirdparty/spirv-reflect/*
 Comment: SPIRV-Reflect
 Copyright: 2017-2022, Google Inc.
 License: Apache-2.0
+
+Files: thirdparty/streamline/*
+Comment: NVIDIA Streamline SDK
+Copyright: 2022-2023, NVIDIA Corporation
+License: Expat
 
 Files: thirdparty/swappy-frame-pacing/*
 Comment: Swappy

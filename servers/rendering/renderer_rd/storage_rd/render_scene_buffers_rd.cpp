@@ -32,8 +32,11 @@
 #include "render_scene_buffers_rd.compat.inc"
 
 #include "core/object/class_db.h"
-#include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "core/templates/safe_refcount.h"
+#include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
+#include "servers/rendering/rendering_device_binds.h"
+#include "servers/rendering/rendering_server.h" // IWYU pragma: keep // Needed to bind RSE enums.
+#include "servers/rendering/rendering_server_enums.h"
 
 #ifdef STREAMLINE_ENABLED
 #include "modules/streamline/streamline_manager.h"
@@ -41,9 +44,6 @@
 #ifdef FIDELITYFX_ENABLED
 #include "modules/fidelityfx/fidelityfx_manager.h"
 #endif
-#include "servers/rendering/rendering_device_binds.h"
-#include "servers/rendering/rendering_server.h" // IWYU pragma: keep // Needed to bind RSE enums.
-#include "servers/rendering/rendering_server_enums.h"
 
 RenderSceneBuffersRD::RenderSceneBuffersRD() {
 }

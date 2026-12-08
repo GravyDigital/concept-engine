@@ -11,6 +11,8 @@
 #ifdef WINDOWS_ENABLED
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+
+#include <dxgi.h>
 #endif
 
 #include <vulkan/vulkan.h>
@@ -89,6 +91,37 @@ static sl::float4x4 _projection_to_sl_row_major(const Projection &p_proj) {
 	}
 	return out;
 }
+
+#ifdef WINDOWS_ENABLED
+// Whether the machine has an NVIDIA GPU (DXGI, no Vulkan instance needed). Without one, Streamline can offer
+// nothing, so it isn't loaded at all and the Vulkan device is created exactly as on stock Godot.
+// When DXGI can't answer, returns true and leaves the decision to Streamline's own checks.
+static bool _has_nvidia_adapter() {
+	HMODULE dxgi = LoadLibraryExW(L"dxgi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+	if (dxgi == nullptr) {
+		return true;
+	}
+	typedef HRESULT(WINAPI * PfnCreateDXGIFactory1)(REFIID, void **);
+	PfnCreateDXGIFactory1 create_factory = (PfnCreateDXGIFactory1)(void *)GetProcAddress(dxgi, "CreateDXGIFactory1");
+	bool known = false;
+	bool found = false;
+	IDXGIFactory1 *factory = nullptr;
+	if (create_factory != nullptr && SUCCEEDED(create_factory(__uuidof(IDXGIFactory1), (void **)&factory)) && factory != nullptr) {
+		known = true;
+		IDXGIAdapter1 *adapter = nullptr;
+		for (UINT i = 0; !found && factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; i++) {
+			DXGI_ADAPTER_DESC1 desc = {};
+			if (SUCCEEDED(adapter->GetDesc1(&desc)) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) && desc.VendorId == 0x10DE) {
+				found = true;
+			}
+			adapter->Release();
+		}
+		factory->Release();
+	}
+	FreeLibrary(dxgi);
+	return found || !known;
+}
+#endif
 
 bool StreamlineManager::_load_interposer_dll() {
 	if (interposer_module != nullptr) {
@@ -257,6 +290,12 @@ bool StreamlineManager::pre_vulkan_init() {
 			return false;
 		}
 	}
+#ifdef WINDOWS_ENABLED
+	if (!_has_nvidia_adapter()) {
+		print_verbose("Streamline: no NVIDIA GPU in this machine; not loaded (DLSS/DLAA fall back to FSR 2.2).");
+		return false;
+	}
+#endif
 	if (!_load_interposer_dll()) {
 		return false;
 	}
@@ -319,13 +358,6 @@ bool StreamlineManager::pre_vulkan_init() {
 	print_verbose(vformat("Streamline: slInit succeeded (SDK %s, %d instance extensions, %d device extensions).",
 			get_sdk_version(), required_vk_instance_extensions.size(), required_vk_device_extensions.size()));
 	return true;
-}
-
-void *StreamlineManager::get_instance_proc_proxy(void *p_vk_instance, const char *p_name) const {
-	if (!sl_initialized || fn_proxy_vkGetInstanceProcAddr == nullptr) {
-		return nullptr;
-	}
-	return (void *)reinterpret_cast<PFN_vkGetInstanceProcAddr>(fn_proxy_vkGetInstanceProcAddr)(static_cast<VkInstance>(p_vk_instance), p_name);
 }
 
 void *StreamlineManager::get_device_proc_proxy(void *p_vk_device, const char *p_name) const {

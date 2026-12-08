@@ -460,6 +460,8 @@ public:
 	// Called by RenderingDevice::finalize() once the GPU is idle, before any swapchain or surface is destroyed:
 	// vendor SDKs that hook the swapchain (Streamline) must shut down first.
 	virtual void shutdown_external_sdks() {}
+	// True when a vendor SDK is loaded on this device (so shutdown_external_sdks() has work to do).
+	virtual bool has_external_sdks() const { return false; }
 	virtual bool command_buffer_begin(CommandBufferID p_cmd_buffer) = 0;
 	virtual bool command_buffer_begin_secondary(CommandBufferID p_cmd_buffer, RenderPassID p_render_pass, uint32_t p_subpass, FramebufferID p_framebuffer) = 0;
 	virtual void command_buffer_end(CommandBufferID p_cmd_buffer) = 0;

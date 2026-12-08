@@ -33,6 +33,9 @@
 #ifdef STREAMLINE_ENABLED
 #include "modules/streamline/streamline_manager.h"
 #endif
+#ifdef FIDELITYFX_ENABLED
+#include "modules/fidelityfx/fidelityfx_manager.h"
+#endif
 
 #include "core/object/callable_mp.h"
 #include "core/os/os.h"
@@ -88,6 +91,12 @@ void RenderingServerDefault::_draw_streamline(bool p_swap_buffers, double frame_
 #endif
 
 void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
+#ifdef FIDELITYFX_ENABLED
+	// Destroy FSR 3.1/4 contexts the GPU is done with (old sizes, freed viewports). Returns at once when unused.
+	if (FidelityFXManager::get_singleton() != nullptr) {
+		FidelityFXManager::get_singleton()->process_deferred_frees();
+	}
+#endif
 	GodotProfileZoneGroupedFirst(_profile_zone, "rasterizer->begin_frame");
 	RSG::rasterizer->begin_frame(frame_step);
 

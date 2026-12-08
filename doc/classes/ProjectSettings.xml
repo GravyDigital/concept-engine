@@ -2910,6 +2910,9 @@
 			Sets the sensitivity to edges when using SMAA for antialiasing. Lower values will catch more edges, at a potentially higher performance cost.
 			[b]Note:[/b] This property is only read when the project starts. There is currently no way to change this setting at run-time.
 		</member>
+		<member name="rendering/anti_aliasing/reflex_mode" type="int" setter="" getter="" default="0">
+			Concept Engine: NVIDIA Reflex low-latency mode. [code]0[/code] off, [code]1[/code] on, [code]2[/code] on with boost. Only does anything with [member rendering/scaling_3d/nvidia_streamline] on and an NVIDIA GPU. Read at startup; at run time use [code]StreamlineManager.apply_reflex_mode()[/code]. Stock Godot ignores it.
+		</member>
 		<member name="rendering/anti_aliasing/quality/use_debanding" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], uses a fast dithering filter just before transforming floating point color values to integer color values to make banding significantly less visible. Debanding is applied at different steps of the rendering process depending on the rendering method and [member rendering/viewport/hdr_2d] setting.
 			In some cases, debanding may introduce a slightly noticeable dithering pattern. It's recommended to enable debanding only when actually needed since the dithering pattern will make lossless-compressed screenshots larger.
@@ -3459,6 +3462,9 @@
 			The number of descriptors per pool. Godot's Vulkan backend uses linear pools for descriptors that will be created and destroyed within a single frame. Instead of destroying every single descriptor every frame, they all can be destroyed at once by resetting the pool they belong to.
 			A larger number is more efficient up to a limit, after that it will only waste RAM (maximum efficiency is achieved when there is no more than 1 pool per frame). A small number could end up with one pool per descriptor, which negatively impacts performance.
 			[b]Note:[/b] Changing this property requires a restart to take effect.
+		</member>
+		<member name="rendering/scaling_3d/dlss_preset" type="int" setter="" getter="" default="0">
+			Concept Engine: the DLSS model preset. [code]0[/code] uses NVIDIA's default for each quality mode, [code]1[/code] forces preset K, [code]2[/code] forces preset J. Read at startup; at run time use [code]StreamlineManager.set_dlss_preset()[/code]. Stock Godot ignores it.
 		</member>
 		<member name="rendering/scaling_3d/fsr_sharpness" type="float" setter="" getter="" default="0.2">
 			Determines how sharp the upscaled image will be when using the FSR upscaling mode. Sharpness halves with every whole number. Values go from 0.0 (sharpest) to 2.0. Values above 2.0 won't make a visible difference.

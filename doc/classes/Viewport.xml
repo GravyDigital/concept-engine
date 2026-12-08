@@ -579,7 +579,19 @@
 			Use nearest-neighbor filtering for the viewport's 3D buffer. This looks crisper than [constant SCALING_3D_MODE_BILINEAR] and has no additional rendering cost. The amount of scaling can be set using [member scaling_3d_scale]. Values greater than [code]1.0[/code] are not supported and bilinear downsampling will be used instead. A value of [code]1.0[/code] disables scaling.
 			[b]Note:[/b] When using the [b]Nearest[/b] scaling mode, to avoid uneven pixel scaling, it's highly recommended to use a value equal to an integer divisor with a dividend of [code]1[/code]. For example, it's best to use a scale of [code]0.5[/code] (1/2), [code]0.3333[/code] (1/3), [code]0.25[/code] (1/4), [code]0.2[/code] (1/5), and so on.
 		</constant>
-		<constant name="SCALING_3D_MODE_MAX" value="6" enum="Scaling3DMode">
+		<constant name="SCALING_3D_MODE_DLSS" value="6" enum="Scaling3DMode">
+			Concept Engine: NVIDIA DLSS Super Resolution, from the render size set by [member scaling_3d_scale]. Needs [member ProjectSettings.rendering/scaling_3d/nvidia_streamline], an NVIDIA RTX GPU and the Streamline DLLs next to the executable; otherwise FSR 2.2 is used. Forward+ only; 3D MSAA is turned off internally.
+			Concept Engine only: set it from a script at run time (check [code]Engine.has_singleton("StreamlineManager")[/code] or [code]"FidelityFXManager"[/code] first). A value saved in a scene or [code]project.godot[/code] makes stock Godot 4.8 print "Unknown scaling mode" and render unscaled.
+		</constant>
+		<constant name="SCALING_3D_MODE_DLAA" value="7" enum="Scaling3DMode">
+			Concept Engine: NVIDIA DLAA, DLSS's anti-aliasing at native resolution (the scale is forced to [code]1.0[/code]). Same requirements and fallback as [constant SCALING_3D_MODE_DLSS].
+			Concept Engine only: set it from a script at run time (check [code]Engine.has_singleton("StreamlineManager")[/code] or [code]"FidelityFXManager"[/code] first). A value saved in a scene or [code]project.godot[/code] makes stock Godot 4.8 print "Unknown scaling mode" and render unscaled.
+		</constant>
+		<constant name="SCALING_3D_MODE_FSR3" value="8" enum="Scaling3DMode">
+			Concept Engine: AMD FSR 3.1 / FSR 4 upscaling. The SDK loads the first time a viewport uses this mode; it needs [code]amd_fidelityfx_loader_vk.dll[/code] and [code]amd_fidelityfx_upscaler_vk.dll[/code] next to the executable, otherwise FSR 2.2 is used. Forward+ only; 3D MSAA is turned off internally.
+			Concept Engine only: set it from a script at run time (check [code]Engine.has_singleton("StreamlineManager")[/code] or [code]"FidelityFXManager"[/code] first). A value saved in a scene or [code]project.godot[/code] makes stock Godot 4.8 print "Unknown scaling mode" and render unscaled.
+		</constant>
+		<constant name="SCALING_3D_MODE_MAX" value="9" enum="Scaling3DMode">
 			Represents the size of the [enum Scaling3DMode] enum.
 		</constant>
 		<constant name="MSAA_DISABLED" value="0" enum="MSAA">

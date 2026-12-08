@@ -714,6 +714,9 @@ public:
 		int get_pending_region_data(int p_region, Vector3i &r_local_offset, Vector3i &r_local_size, AABB &r_bounds) const;
 		void update_cascades();
 
+		// The camera attributes the last frame drew with, so viewport_sdfgi_sample uses the same exposure.
+		RID last_camera_attributes;
+
 		void fill_data(SDFGIData &r_data, const Vector3 &p_cam_origin, RID p_camera_attributes) const;
 		// Concept Engine: the live diffuse GI at points (sdfgi_sample.glsl; RenderingServer.viewport_sdfgi_sample).
 		PackedFloat32Array sample_points(const Vector3 &p_origin, const PackedFloat32Array &p_points, int p_mode, int p_min_cascade);

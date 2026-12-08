@@ -524,7 +524,8 @@ void Main::print_help(const char *p_binary) {
 	print_help_option("--quit", "Quit after the first iteration.\n");
 	print_help_option("--log-json <file>", "[Concept] Write every error and warning to <file> as one JSON object per line.\n", CLI_OPTION_AVAILABILITY_TEMPLATE_DEBUG);
 	print_help_option("--profile-gdscript <file>", "[Concept] Profile script functions (self/total time, calls); written to <file> as CSV on exit.\n", CLI_OPTION_AVAILABILITY_TEMPLATE_DEBUG);
-	print_help_option("--inspect <port>", "[Concept] Read-only JSON view of the running game on http://127.0.0.1:<port>/ (/perf /tree /node /gpu /errors /screenshot).\n", CLI_OPTION_AVAILABILITY_TEMPLATE_DEBUG);
+	print_help_option("--inspect <port>", "[Concept] JSON view of the running game on http://127.0.0.1:<port>/ (/perf /tree /node /gpu /errors /screenshot). /node reads properties through their getters, so script getters run.\n", CLI_OPTION_AVAILABILITY_TEMPLATE_DEBUG);
+	print_help_option("--inspect-dir <dir>", "[Concept] The only folder --inspect's /screenshot writes to (default user://inspect).\n", CLI_OPTION_AVAILABILITY_TEMPLATE_DEBUG);
 	print_help_option("--check-scripts", "[Concept] Type-check every .gd in the project; errors as path:line:col; exit 1 on any (--check-scripts-warnings: warnings too).\n", CLI_OPTION_AVAILABILITY_TEMPLATE_DEBUG);
 	print_help_option("--quit-after <int>", "Quit after the given number of iterations. Set to 0 to disable.\n");
 	print_help_option("-l, --language <locale>", "Use a specific locale (<locale> being a two-letter code).\n");
@@ -1942,12 +1943,19 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 				OS::get_singleton()->print("Missing fixed-fps argument, aborting.\n");
 				goto error;
 			}
-		} else if (arg == "--log-json" || arg == "--profile-gdscript" || arg == "--inspect") { // Concept Engine tools (concept_tools.h).
+		} else if (arg == "--check-scripts" || arg == "--check-scripts-warnings") { // Concept Engine (concept_tools.h).
+			// A type check needs no window, GPU or audio; Main::start() runs it (the argument goes on to main_args).
+			audio_driver = NULL_AUDIO_DRIVER;
+			display_driver = NULL_DISPLAY_DRIVER;
+			main_args.push_back(arg);
+		} else if (arg == "--log-json" || arg == "--profile-gdscript" || arg == "--inspect" || arg == "--inspect-dir") { // Concept Engine tools (concept_tools.h).
 			if (N) {
 				if (arg == "--log-json") {
 					ConceptTools::set_log_json(N->get());
 				} else if (arg == "--profile-gdscript") {
 					ConceptTools::set_profile_path(N->get());
+				} else if (arg == "--inspect-dir") {
+					ConceptTools::set_inspect_dir(N->get());
 				} else {
 					ConceptTools::set_inspect_port(N->get().to_int());
 				}

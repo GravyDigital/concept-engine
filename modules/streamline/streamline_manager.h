@@ -164,8 +164,7 @@ public:
 	const Vector<String> &get_required_vulkan_instance_extensions() const { return required_vk_instance_extensions; }
 	const Vector<String> &get_required_vulkan_device_extensions() const { return required_vk_device_extensions; }
 	bool requires_vulkan_feature(const String &p_name) const { return required_vk_features.has(p_name); }
-	// Manual hooking: Streamline's proxies for the swapchain/surface functions it intercepts.
-	void *get_instance_proc_proxy(void *p_vk_instance, const char *p_name) const;
+	// Manual hooking: Streamline's proxies for the swapchain functions it intercepts.
 	void *get_device_proc_proxy(void *p_vk_device, const char *p_name) const;
 	// After the Vulkan device is created. p_enabled_vk_features: the Vulkan 1.2/1.3 feature names the device enabled.
 	bool post_vulkan_device_init(void *p_vk_instance, void *p_vk_physical_device, void *p_vk_device, uint32_t p_graphics_queue_family, uint32_t p_graphics_queue_index, const HashSet<String> &p_enabled_vk_features, void *p_vk_get_device_proc_addr);

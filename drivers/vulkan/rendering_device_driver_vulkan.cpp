@@ -1466,8 +1466,9 @@ void RenderingDeviceDriverVulkan::_initialize_upscaler_sdks() {
 	}
 #endif
 #ifdef FIDELITYFX_ENABLED
+	// Only remembered here: the SDK loads the first time a viewport (or script) asks for FSR 3.1/4.
 	FidelityFXManager *ffx = FidelityFXManager::get_singleton();
-	if (ffx != nullptr && ffx->post_vulkan_device_init(physical_device, vk_device, (void *)functions.GetDeviceProcAddr)) {
+	if (ffx != nullptr && ffx->register_device(physical_device, vk_device, (void *)functions.GetDeviceProcAddr)) {
 		upscaler_sdks_bound = true;
 	}
 #endif
@@ -7709,6 +7710,26 @@ RenderingDeviceDriverVulkan::RenderingDeviceDriverVulkan(RenderingContextDriverV
 
 	context_driver = p_context_driver;
 	max_descriptor_sets_per_pool = GLOBAL_GET("rendering/rendering_device/vulkan/max_descriptors_per_pool");
+}
+
+bool RenderingDeviceDriverVulkan::has_external_sdks() const {
+	if (!upscaler_sdks_bound) {
+		return false;
+	}
+	if (swapchain_functions_hooked) {
+		return true;
+	}
+#ifdef STREAMLINE_ENABLED
+	if (StreamlineManager::get_singleton() != nullptr && StreamlineManager::get_singleton()->is_initialized()) {
+		return true;
+	}
+#endif
+#ifdef FIDELITYFX_ENABLED
+	if (FidelityFXManager::get_singleton() != nullptr && FidelityFXManager::get_singleton()->is_available()) {
+		return true;
+	}
+#endif
+	return false;
 }
 
 void RenderingDeviceDriverVulkan::shutdown_external_sdks() {

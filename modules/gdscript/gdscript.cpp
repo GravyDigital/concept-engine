@@ -2379,7 +2379,7 @@ int GDScriptLanguage::profiling_get_accumulated_data(ProfilingInfo *r_info_arr, 
 
 		int nat_time = 0;
 		HashMap<String, GDScriptFunction::Profile::NativeProfile>::ConstIterator nat_calls = func.profile.native_calls.begin();
-		while (nat_calls) {
+		while (nat_calls && current < p_info_max) { // Concept Engine: bounded (stock wrote past r_info_arr).
 			r_info_arr[current].call_count = nat_calls->value.call_count;
 			r_info_arr[current].total_time = nat_calls->value.total_time;
 			r_info_arr[current].self_time = nat_calls->value.total_time;
@@ -2417,7 +2417,7 @@ int GDScriptLanguage::profiling_get_frame_data(ProfilingInfo *r_info_arr, int p_
 
 			int nat_time = 0;
 			HashMap<String, GDScriptFunction::Profile::NativeProfile>::ConstIterator nat_calls = func.profile.last_native_calls.begin();
-			while (nat_calls) {
+			while (nat_calls && current < p_info_max) { // Concept Engine: bounded (stock wrote past r_info_arr).
 				r_info_arr[current].call_count = nat_calls->value.call_count;
 				r_info_arr[current].total_time = nat_calls->value.total_time;
 				r_info_arr[current].self_time = nat_calls->value.total_time;

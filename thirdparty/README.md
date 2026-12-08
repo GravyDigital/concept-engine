@@ -283,6 +283,21 @@ Patches:
 - `0001-remove-bc7enc.patch` ([GH-101362](https://github.com/godotengine/godot/pull/101362))
 
 
+## fidelityfx
+
+- Upstream: https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK
+- Version: FidelityFX API headers (2026)
+- License: MIT
+
+Files extracted from upstream repository:
+
+- `ffx_api.h`, `ffx_api_loader.h`, `ffx_api_types.h`, `ffx_upscale.h` and `vk/` into `include/`
+- `LICENSE.txt` (written from the headers' MIT notice)
+
+The runtime DLLs (`amd_fidelityfx_*.dll`) are not in the repository. The engine loads
+them at run time, only when a viewport uses FSR 3.1 / 4.
+
+
 ## fonts
 
 - `DroidSansFallback.woff2`:
@@ -783,6 +798,20 @@ Patches:
 - `0003-explicit-includes.patch` ([GH-111767](https://github.com/godotengine/godot/pull/111767))
 
 
+## mimalloc
+
+- Upstream: https://github.com/microsoft/mimalloc
+- Version: 3.7.2
+- License: MIT
+
+Files extracted from upstream repository:
+
+- `include/` and `src/`
+- `LICENSE`
+
+Used only when building with `use_mimalloc=yes`.
+
+
 ## miniupnpc
 
 - Upstream: https://github.com/miniupnp/miniupnp
@@ -1144,6 +1173,19 @@ Patches:
 - `0001-zero-size-for-sc-sized-arrays.patch` ([GH-94985](https://github.com/godotengine/godot/pull/94985))
 - `0002-spirv-headers.patch` ([GH-111452](https://github.com/godotengine/godot/pull/111452))
 - `0003-findnode-id-lookup-table.patch` ([GH-121835](https://github.com/godotengine/godot/pull/121835))
+
+
+## streamline
+
+- Upstream: https://github.com/NVIDIA-RTX/Streamline
+- Version: 2.14.16
+- License: MIT (sl_nvperf.h / sl_nvperf.dll: NVIDIA Nsight Perf SDK License)
+
+Files extracted from upstream repository:
+
+- `include/`
+- `bin/` (runtime DLLs, loaded only when `rendering/scaling_3d/nvidia_streamline` is on)
+- `changelog.txt`, `license.txt`
 
 
 ## swappy-frame-pacing

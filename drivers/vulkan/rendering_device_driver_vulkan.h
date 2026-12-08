@@ -223,6 +223,7 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	void _initialize_upscaler_sdks();
 
 public:
+	virtual bool has_external_sdks() const override final;
 	virtual void shutdown_external_sdks() override final;
 
 private:

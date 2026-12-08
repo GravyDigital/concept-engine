@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="StreamlineManager" inherits="Object" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Concept Engine: NVIDIA Streamline (DLSS / DLAA and Reflex).
+	</brief_description>
+	<description>
+		Engine singleton of the Concept Engine (not in stock Godot: check [code]Engine.has_singleton("StreamlineManager")[/code] first). Streamline loads at startup only for a project that sets [member ProjectSettings.rendering/scaling_3d/nvidia_streamline], on a machine with an NVIDIA GPU, with the signed Streamline DLLs next to the executable. Otherwise every query returns [code]false[/code] and [constant Viewport.SCALING_3D_MODE_DLSS] / [constant Viewport.SCALING_3D_MODE_DLAA] fall back to FSR 2.2.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="apply_reflex_mode">
+			<return type="void" />
+			<param index="0" name="mode" type="int" />
+			<description>
+				Sets NVIDIA Reflex: [code]0[/code] off, [code]1[/code] on, [code]2[/code] on with boost. Does nothing without Reflex support.
+			</description>
+		</method>
+		<method name="get_dlss_preset" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the DLSS preset (see [method set_dlss_preset]).
+			</description>
+		</method>
+		<method name="get_reflex_mode" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the Reflex mode (see [method apply_reflex_mode]).
+			</description>
+		</method>
+		<method name="get_sdk_version" qualifiers="const">
+			<return type="String" />
+			<description>
+				Returns the Streamline SDK version the engine was built with.
+			</description>
+		</method>
+		<method name="is_available" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] when Streamline is loaded and bound to the rendering device.
+			</description>
+		</method>
+		<method name="is_dlss_supported" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] when DLSS and DLAA can be used.
+			</description>
+		</method>
+		<method name="is_reflex_supported" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] when NVIDIA Reflex can be used.
+			</description>
+		</method>
+		<method name="set_dlss_preset">
+			<return type="void" />
+			<param index="0" name="preset" type="int" />
+			<description>
+				Sets the DLSS model preset: [code]0[/code] NVIDIA's default for each quality mode, [code]1[/code] force preset K, [code]2[/code] force preset J.
+			</description>
+		</method>
+	</methods>
+</class>

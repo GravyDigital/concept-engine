@@ -149,7 +149,8 @@ vec3 cascade_diffuse(uint cascade, vec3 cascade_pos, vec3 cam_normal) {
 	return diffuse_accum.rgb;
 }
 
-// gi.glsl's sdfgi_process, diffuse only: rgb, and a = 1 when a cascade holds the point.
+// gi.glsl's sdfgi_process, diffuse only: rgb, and a = SDFGI's share (gi.glsl's ambient_light.a): 0 when no
+// cascade holds the point, 1 - blend where the last cascade fades out (the environment's ambient fills the rest).
 vec4 sdfgi_diffuse(vec3 vertex, vec3 normal) {
 	vertex.y *= sdfgi.y_mult;
 	normal.y *= sdfgi.y_mult;
@@ -171,6 +172,7 @@ vec4 sdfgi_diffuse(vec3 vertex, vec3 normal) {
 	}
 
 	vec3 diffuse = cascade_diffuse(cascade, cascade_pos, normal);
+	float share = 1.0;
 
 	if (params.min_cascade < 0) {
 		float blend_from = (float(sdfgi.probe_axis_size - 1) / 2.0) - 2.5;
@@ -180,13 +182,18 @@ vec4 sdfgi_diffuse(vec3 vertex, vec3 normal) {
 		inner_pos = abs(normalize(inner_pos));
 		len *= max(inner_pos.x, max(inner_pos.y, inner_pos.z));
 		float blend = len >= blend_from ? smoothstep(blend_from, blend_to, len) : 0.0;
-		if (blend > 0.0 && cascade < sdfgi.max_cascades - 1) {
-			vec3 cascade_pos2 = (vertex - sdfgi.cascades[cascade + 1].position) * sdfgi.cascades[cascade + 1].to_probe;
-			diffuse = mix(diffuse, cascade_diffuse(cascade + 1, cascade_pos2, normal), blend);
+		if (blend > 0.0) {
+			if (cascade == sdfgi.max_cascades - 1) {
+				// As gi.glsl: the last cascade fades out, and the environment's ambient light makes up the rest.
+				share = 1.0 - blend;
+			} else {
+				vec3 cascade_pos2 = (vertex - sdfgi.cascades[cascade + 1].position) * sdfgi.cascades[cascade + 1].to_probe;
+				diffuse = mix(diffuse, cascade_diffuse(cascade + 1, cascade_pos2, normal), blend);
+			}
 		}
 	}
 
-	return vec4(diffuse * sdfgi.energy, 1.0);
+	return vec4(diffuse * sdfgi.energy, share);
 }
 
 void main() {

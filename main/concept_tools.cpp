@@ -9,6 +9,7 @@
 #ifdef DEBUG_ENABLED
 
 #include "core/config/engine.h"
+#include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/image.h"
@@ -38,6 +39,7 @@ namespace {
 String log_json_path;
 String profile_path;
 int inspect_port = 0;
+String inspect_dir; // --inspect-dir: the only folder /screenshot writes to (default user://inspect).
 
 // The last errors and warnings, for the inspector's /errors.
 const int ERROR_RING = 200;
@@ -119,11 +121,16 @@ public:
 thread_local bool ConceptJsonLogger::busy = false;
 ConceptJsonLogger *json_logger = nullptr;
 
-/* The inspector: plain HTTP/1.0 GET on 127.0.0.1, one JSON answer per request, read-only. */
+/* The inspector: plain HTTP/1.0 GET on 127.0.0.1, one JSON answer per request. It changes nothing in the game;
+   the only thing it writes is /screenshot's PNG, and only into the inspect folder. Requests must name the
+   inspector itself as Host and carry no Origin, so a web page in a browser can't reach it (no DNS rebinding). */
 
 struct InspectClient {
 	Ref<StreamPeerTCP> peer;
 	String request;
+	CharString reply; // Sent without blocking the main thread, a piece per frame.
+	int sent = 0;
+	bool replying = false;
 	uint64_t since = 0;
 };
 
@@ -224,9 +231,16 @@ Variant _node(const String &p_path) {
 		if (!(pi.usage & (PROPERTY_USAGE_STORAGE | PROPERTY_USAGE_EDITOR | PROPERTY_USAGE_SCRIPT_VARIABLE)) || pi.type == Variant::NIL) {
 			continue;
 		}
-		String v = String(n->get(pi.name));
-		if (v.length() > 300) {
-			v = v.substr(0, 300) + "...";
+		Variant value = n->get(pi.name);
+		String v;
+		if (value.is_array() && value.call("size").operator int64_t() > 64) {
+			// Mesh data, images, big arrays: don't build megabytes of text on the main thread.
+			v = vformat("<%s, %d elements>", Variant::get_type_name(value.get_type()), value.call("size").operator int64_t());
+		} else {
+			v = String(value);
+			if (v.length() > 300) {
+				v = v.substr(0, 300) + "...";
+			}
 		}
 		props[pi.name] = v;
 	}
@@ -234,20 +248,46 @@ Variant _node(const String &p_path) {
 	return d;
 }
 
-Variant _screenshot(const String &p_path) {
+String _inspect_dir_abs() {
+	const String dir = inspect_dir.is_empty() ? String("user://inspect") : inspect_dir;
+	return ProjectSettings::get_singleton()->globalize_path(dir).simplify_path();
+}
+
+// /screenshot?name=shot.png saves into the inspect folder; /screenshot?path=<absolute> only when inside it.
+Variant _screenshot(const String &p_name, const String &p_path) {
 	Dictionary d;
 	SceneTree *tree = _tree();
-	if (!tree || !tree->get_root() || p_path.is_empty() || !p_path.is_absolute_path()) {
-		d["error"] = "give an absolute path: /screenshot?path=C:/dir/shot.png";
+	const String dir = _inspect_dir_abs();
+	String path;
+	if (!p_name.is_empty()) {
+		if (p_name.contains_char('/') || p_name.contains_char('\\') || p_name.contains("..") || p_name.contains_char(':') || p_name.get_extension().to_lower() != "png") {
+			d["error"] = "name must be a plain file name ending in .png";
+			return d;
+		}
+		path = dir.path_join(p_name);
+	} else if (!p_path.is_empty() && p_path.is_absolute_path()) {
+		path = p_path.replace_char('\\', '/').simplify_path();
+		if (!path.to_lower().begins_with(dir.to_lower() + "/") || path.get_extension().to_lower() != "png") {
+			d["error"] = "path must be a .png inside the inspect folder " + dir + " (set it with --inspect-dir)";
+			return d;
+		}
+	} else {
+		d["error"] = "give /screenshot?name=shot.png (saved in " + dir + ")";
 		return d;
 	}
+	if (!tree || !tree->get_root()) {
+		d["error"] = "no scene tree";
+		return d;
+	}
+	DirAccess::make_dir_recursive_absolute(path.get_base_dir());
+	const String p_path_out = path;
 	Ref<Image> img = tree->get_root()->get_texture()->get_image();
 	if (img.is_null()) {
 		d["error"] = "no frame yet";
 		return d;
 	}
-	d["ok"] = img->save_png(p_path) == OK;
-	d["path"] = p_path;
+	d["ok"] = img->save_png(p_path_out) == OK;
+	d["path"] = p_path_out;
 	d["size"] = img->get_size();
 	return d;
 }
@@ -264,9 +304,31 @@ Variant _errors() {
 	return d;
 }
 
+// Only requests that name the inspector itself as Host and carry no Origin (a browser page always sends one
+// for cross-site requests, and a DNS-rebound page's Host isn't 127.0.0.1/localhost).
+bool _request_allowed(const String &p_request) {
+	const Vector<String> lines = p_request.split("\n", false);
+	String host;
+	for (int i = 1; i < lines.size(); i++) {
+		const String line = lines[i].strip_edges();
+		const String key = line.get_slicec(':', 0).strip_edges().to_lower();
+		if (key == "origin") {
+			return false;
+		}
+		if (key == "host") {
+			host = line.substr(line.find_char(':') + 1).strip_edges().to_lower();
+		}
+	}
+	const String port = itos(inspect_port);
+	return host == "127.0.0.1:" + port || host == "localhost:" + port;
+}
+
 String _answer(const String &p_request) {
+	if (!_request_allowed(p_request)) {
+		return "HTTP/1.0 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden";
+	}
 	// "GET /path?query HTTP/1.x"
-	const String target = p_request.get_slicec(' ', 1);
+	const String target = p_request.get_slicec('\n', 0).strip_edges().get_slicec(' ', 1);
 	const String path = target.get_slicec('?', 0);
 	Dictionary query;
 	if (target.contains_char('?')) {
@@ -278,7 +340,8 @@ String _answer(const String &p_request) {
 	Variant body;
 	if (path == "/" || path == "/help") {
 		Dictionary d;
-		d["endpoints"] = String("/perf, /tree?root=/root&depth=3, /node?path=/root/..., /gpu, /errors, /screenshot?path=<absolute .png>");
+		d["endpoints"] = String("/perf, /tree?root=/root&depth=3, /node?path=/root/..., /gpu, /errors, /screenshot?name=<file.png>");
+		d["inspect_dir"] = _inspect_dir_abs();
 		body = d;
 	} else if (path == "/perf") {
 		body = _perf();
@@ -294,7 +357,7 @@ String _answer(const String &p_request) {
 	} else if (path == "/errors") {
 		body = _errors();
 	} else if (path == "/screenshot") {
-		body = _screenshot(String(query.get("path", "")));
+		body = _screenshot(String(query.get("name", "")), String(query.get("path", "")));
 	} else {
 		Dictionary d;
 		d["error"] = "unknown endpoint " + path + " (see /help)";
@@ -338,6 +401,10 @@ void ConceptTools::set_profile_path(const String &p_path) {
 
 void ConceptTools::set_inspect_port(int p_port) {
 	inspect_port = p_port;
+}
+
+void ConceptTools::set_inspect_dir(const String &p_dir) {
+	inspect_dir = p_dir;
 }
 
 void ConceptTools::install_logger() {
@@ -384,20 +451,34 @@ void ConceptTools::iteration() {
 		InspectClient &c = inspect_clients[i];
 		c.peer->poll();
 		bool done = c.peer->get_status() != StreamPeerSocket::STATUS_CONNECTED || now - c.since > 3000;
-		const int avail = done ? 0 : c.peer->get_available_bytes();
-		if (avail > 0) {
-			Vector<uint8_t> buf;
-			buf.resize(avail);
-			int got = 0;
-			c.peer->get_partial_data(buf.ptrw(), avail, got);
-			c.request += String::utf8((const char *)buf.ptr(), got);
+		if (!done && !c.replying) {
+			const int avail = c.peer->get_available_bytes();
+			if (avail > 0) {
+				Vector<uint8_t> buf;
+				buf.resize(avail);
+				int got = 0;
+				c.peer->get_partial_data(buf.ptrw(), avail, got);
+				c.request += String::utf8((const char *)buf.ptr(), got);
+			}
+			if (c.request.contains("\r\n\r\n") || c.request.contains("\n\n")) {
+				c.reply = _answer(c.request).utf8();
+				c.sent = 0;
+				c.replying = true;
+			} else if (c.request.length() > 8192) {
+				done = true;
+			}
 		}
-		if (!done && (c.request.contains("\r\n\r\n") || c.request.contains("\n\n"))) {
-			const CharString out = _answer(c.request.get_slicec('\n', 0).strip_edges()).utf8();
-			c.peer->put_data((const uint8_t *)out.get_data(), out.length());
-			done = true;
+		if (!done && c.replying) {
+			// Never block the game on a slow reader: send what the socket takes now, the rest next frame.
+			int put = 0;
+			if (c.peer->put_partial_data((const uint8_t *)c.reply.get_data() + c.sent, c.reply.length() - c.sent, put) != OK) {
+				done = true;
+			} else {
+				c.sent += put;
+				done = c.sent >= c.reply.length();
+			}
 		}
-		if (done || c.request.length() > 8192) {
+		if (done) {
 			c.peer->disconnect_from_host();
 			inspect_clients.remove_at(i);
 		}
@@ -450,6 +531,11 @@ void ConceptTools::on_cleanup() {
 
 int ConceptTools::check_scripts(bool p_warnings) {
 #ifdef MODULE_GDSCRIPT_ENABLED
+	if (!FileAccess::exists(ProjectSettings::get_singleton()->get_global_class_list_path())) {
+		// class_name lookups come from this cache: without it every script that names a global class "fails".
+		print_line("CHECK_SCRIPTS warning: no global class cache (" + ProjectSettings::get_singleton()->get_global_class_list_path() +
+				"); import the project first (--headless --import), or class_name lookups report false errors.");
+	}
 	Vector<String> files;
 	_collect_scripts("res://", files);
 	int errors = 0;
@@ -493,6 +579,7 @@ int ConceptTools::check_scripts(bool p_warnings) {
 void ConceptTools::set_log_json(const String &p_path) {}
 void ConceptTools::set_profile_path(const String &p_path) {}
 void ConceptTools::set_inspect_port(int p_port) {}
+void ConceptTools::set_inspect_dir(const String &p_dir) {}
 void ConceptTools::install_logger() {}
 void ConceptTools::on_start() {}
 void ConceptTools::iteration() {}

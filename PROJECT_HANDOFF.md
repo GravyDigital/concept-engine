@@ -23,10 +23,14 @@ No stock default is changed. Every engine-level speed-up must hold without chang
 | `/Ob3` on the GDScript VM | `modules/gdscript/SCsub` | Stronger inlining for `gdscript_vm.cpp` and `gdscript_function.cpp` (MSVC only). |
 
 Profiles:
-- `custom.py`: editor. 2D navigation, TileMap, GridMap, MobileVR and OpenXR are off.
+- `custom.py`: editor. Keeps every stock module, so any 4.8 project behaves in it as in stock. Tracked in git
+  (it is in `.gitignore`, so add it with `git add -f`).
 - `custom_template_release.py`: Vulkan-only release template. Also drops 2D physics and 2D navigation.
 
-ConceptTest uses none of the disabled modules (checked 2026-12-08).
+ConceptTest uses none of the modules the release template disables (checked 2026-12-08).
+
+Not yet A/B measured on their own: `use_mimalloc` and `/Ob3` (review finding 18). The PGO numbers in section 5
+measure the whole release template against the official one, not each option.
 
 Build commands. `d3d12=no` has to be given on the command line, because the platform default wins over the profile.
 
@@ -93,7 +97,8 @@ DLLs, a stereo viewport, or the Mobile/Compatibility renderer. DLSS/FSR 3 viewpo
 ### `modules/streamline` (`StreamlineManager`, Engine singleton)
 - **Features:** DLSS Super Resolution / DLAA, Reflex and PCL only. Frame generation, DLSS-RR, DeepDVC and NIS are not loaded.
 - **Start-up:** `pre_vulkan_init()` runs before the Vulkan instance, and never in the project manager. It uses
-  manual hooking.
+  manual hooking. It first lists the DXGI adapters, and skips Streamline (no interposer load, no hooks) when
+  there is no NVIDIA GPU. If DXGI can't tell, it goes on as before.
   - `RenderingContextDriverVulkan` adds Streamline's instance extensions.
   - `RenderingDeviceDriverVulkan` adds its device extensions and the `timelineSemaphore` feature when
     Streamline needs it. It also calls `post_vulkan_device_init()` → `slSetVulkanInfo`.
@@ -123,7 +128,14 @@ DLLs, a stereo viewport, or the Mobile/Compatibility renderer. DLSS/FSR 3 viewpo
   - One per viewport id, created on the render thread by `prepare_viewport()` before the dispatch is queued.
     A resize re-creates it; the old one is destroyed once the GPU is done with it.
   - Flags: HDR, inverted depth and auto exposure. Motion-vector scale is the render size, as in FSR 2.2.
+- **Loading:** `register_device()` (from the Vulkan driver) only records the device. The DLLs are loaded and
+  `ffxQuery` runs the first time something asks: `is_fsr3_supported()` or `prepare_viewport()` for an FSR 3 viewport.
+  A project that never uses FSR 3 never loads them. A size whose context creation failed isn't retried every frame.
+- **Deferred frees:** `RenderingServerDefault::_draw()` calls `process_deferred_frees()` at the start of every frame.
 - **Missing input:** no reactive mask. Godot's is an alpha-swizzled view of the colour image, which FSR would read as red.
+- **Velocity buffer:** in DLSS and FSR 3 modes, `derive_invalid_motion_vectors` writes into the scene's velocity
+  buffer in place before the upscale. Anything that reads that buffer later in the frame (a custom compositor effect,
+  for example) sees the filled-in vectors, not the raw ones. Stock modes are untouched (review finding 14).
 
 ### Shutdown
 `RenderingServerDefault::_finish()` calls the new `RenderingDevice::shutdown_external_sdks()` on the render
@@ -137,6 +149,8 @@ was shut down after the swapchains, crashed in `sl.common` and wrote a minidump 
 - It then puts the loader's five swapchain functions back, so `screen_free` doesn't call into the unloaded
   interposer.
 - `RenderingDevice::finalize()` and the driver's destructor make the same call, as a fallback.
+- `RenderingDeviceDriver::has_external_sdks()` (new virtual, `false` by default) says whether anything is bound.
+  When nothing is, `shutdown_external_sdks()` returns at once, so a stock project's exit takes the stock path.
 
 ### Frame tokens
 A draw outside `Main::iteration()` (`RenderingServer.force_draw()`, which ConceptTest uses while a test
@@ -152,10 +166,11 @@ Before this, DLSS reported "not enabled" and stayed off.
 ---
 
 ## 3. Other engine changes
-- **`RenderingDevice::update_pipeline_cache`:** uses its own mutex instead of the RenderingDevice-wide lock, and
-  checks the cache size at most every 2 s. A pipeline-cache save no longer blocks rendering while it serialises.
-- **`Node3D`:** `set_transform`, `set_position`, `set_rotation` and `set_scale` return early when the value is unchanged
-  and the local transform is clean.
+- **Pipeline cache:** back to stock (`update_pipeline_cache` and `_save_pipeline_cache`). The custom mutex and 2 s
+  throttle were never A/B measured.
+- **`Node3D`:** stock (see section 5, "engine changes after the GPU-time work").
+- **GDScript profiler:** `profiling_get_accumulated_data` and `profiling_get_frame_data` stop at `p_info_max` for
+  native calls too (they wrote past the caller's array).
 - **`RenderingDeviceDriver::command_buffer_get_native_handle()`:** new virtual, so the SDKs can record into Godot's command buffer.
 - **Two stock 4.8 RC 2 exit bugs fixed** (both printed errors on every exit of a game with a separate render thread):
   - `RenderingServerDefault::finish()` hands the RenderingDevice back to the main thread when the render
@@ -169,6 +184,8 @@ Before this, DLSS reported "not enabled" and stayed off.
   - `version.py` name; icons and splash; editor theme defaults.
   - Editor data and config go in `%APPDATA%\Concept Engine` (`editor/file_system/editor_paths.cpp`), so the
     project list is separate from stock Godot's. Game `user://` paths are unchanged.
+  - Export templates are looked for there too: `%APPDATA%\Concept Engine\export_templates\<version>`, not
+    stock Godot's folder. Install the Concept templates there.
 
 ## 4. Removed in the 2026-12-08 review (do not bring back without an A/B benchmark and a visual check)
 - **Changes to stock defaults:**
@@ -328,7 +345,13 @@ the diffuse light SDFGI gives at caller-supplied points. It uses the same probes
 `gi.glsl` (`shaders/environment/sdfgi_sample.glsl`; keep the two in step).
 - Input: 6 floats per point (position, normal).
 - Output: 16 floats per point, a linear fit E(d) = c0 + c·d: (c0.rgb, found), (cx.rgb, 0), (cy.rgb, 0), (cz.rgb, 0).
-- Modes: 0 fits a surface from 5 reads; 1 fits a probe in free space from the 6 axes.
+  `found` is SDFGI's share at that point, 0 to 1: it drops to 0 across the last cascade's fade-out, as in `gi.glsl`.
+  Test `found > 0.0`, not `== 1.0`.
+- Exposure: uses the camera attributes of the last frame SDFGI was drawn with, so the result matches what's on screen.
+- Modes: 0 fits a surface from 5 reads; 1 fits a probe in free space from the 6 axes. Any other mode, or a
+  `min_cascade` past the last cascade, is an error and returns an empty array.
+- Not in stock 4.8: projects that must still open in stock call it through `RenderingServer.has_method` /
+  `RenderingServer.call`.
 - The UBO fill moved into `GI::SDFGI::fill_data`, which `pre_process_gi` also uses, so live and sampled data
   can't drift apart.
 - Use: ConceptTest's `tools/bake/gi_capture_driver.gd` records SDFGI's own result into a directional lightmap.
@@ -340,8 +363,9 @@ templates compile empty stubs. Each one is off unless its flag is given.
 
 | Flag | What it does |
 | --- | --- |
-| `--check-scripts` | Parses and type-checks every `.gd` under `res://` (skipping `.gdignore` and dot folders). Prints `path:line:col: error: msg`, then `CHECK_SCRIPTS <files>, <errors> ...`. Exits 1 on any error. |
+| `--check-scripts` | Parses and type-checks every `.gd` under `res://` (skipping `.gdignore` and dot folders). Prints `path:line:col: error: msg`, then `CHECK_SCRIPTS <files>, <errors> ...`. Exits 1 on any error. Implies headless (no window, no audio). Warns if the global class cache is missing (open the project in the editor once). |
 | `--check-scripts-warnings` | The same, with warnings printed too. |
 | `--log-json <file>` | Writes every error and warning as one JSON line: time_ms, frame, type, message, code, function, file, line, and the script stack. |
 | `--profile-gdscript <file>` | Turns on every script language's profiler, native calls included. On exit it writes a CSV of self_ms, total_ms, calls, self_us_per_call and function, sorted by self time. |
-| `--inspect <port>` | A read-only HTTP/JSON server on 127.0.0.1, polled on the main thread. Endpoints: `/perf`, `/tree?root=&depth=`, `/node?path=`, `/gpu` (turns on render-time measurement per viewport), `/errors` (the last 200, also kept without `--log-json`), `/screenshot?path=<absolute png>`. |
+| `--inspect <port>` | A read-only HTTP/JSON server on 127.0.0.1, polled on the main thread. Endpoints: `/perf`, `/tree?root=&depth=`, `/node?path=` (arrays over 64 elements are summarised), `/gpu` (turns on render-time measurement per viewport), `/errors` (the last 200, also kept without `--log-json`), `/screenshot?name=<file.png>` (saved in the inspect folder; `path=` is accepted only inside it), `/help`. Requests must carry `Host: 127.0.0.1:<port>` or `localhost:<port>` and no `Origin` header, so a web page can't reach it (DNS rebinding). Replies are sent without blocking the main thread. |
+| `--inspect-dir <dir>` | Folder for `/screenshot`. Default: `user://inspect`. |

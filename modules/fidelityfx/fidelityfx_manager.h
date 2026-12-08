@@ -8,11 +8,17 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 
+#include <atomic>
+
 // AMD FidelityFX SDK: FSR 3.1 / FSR 4 upscaling, loaded at runtime from amd_fidelityfx_loader_vk.dll
 // next to the executable. When it is missing or unsupported, the renderer uses stock FSR 2.2 instead.
 //
+// Loading: the Vulkan driver only registers its main device. The DLL is loaded the first time something asks
+// for FSR 3.1/4 (is_fsr3_supported(), from RendererViewport or a script), so a project that never selects
+// SCALING_3D_MODE_FSR3 loads nothing, as on stock Godot.
+//
 // Threading: prepare_viewport(), evaluate_fsr3(), queue_free_viewport() and process_deferred_frees()
-// all run on the render thread.
+// all run on the render thread. is_fsr3_supported() may run on any thread (the first call loads the SDK).
 class FidelityFXManager : public Object {
 	GDCLASS(FidelityFXManager, Object);
 
@@ -50,6 +56,7 @@ private:
 		void *ffx_ctx = nullptr;
 		Vector2i max_render_size;
 		Vector2i output_size;
+		Vector2i failed_output_size; // Creation failed at this size: not retried until the size changes.
 	};
 	struct PendingDestroy {
 		void *ffx_ctx = nullptr;
@@ -59,9 +66,10 @@ private:
 	static FidelityFXManager *singleton;
 
 	void *loader_module = nullptr;
-	bool init_attempted = false;
-	bool vulkan_bound = false;
-	bool fsr3_supported = false;
+	bool device_registered = false;
+	std::atomic<bool> bind_attempted{ false };
+	std::atomic<bool> vulkan_bound{ false };
+	Mutex bind_mutex;
 
 	void *vk_physical_device = nullptr;
 	void *vk_device = nullptr;
@@ -79,6 +87,7 @@ private:
 	HashMap<uint32_t, ViewportContext> contexts;
 	LocalVector<PendingDestroy> pending_destroys;
 
+	bool _ensure_bound();
 	bool _load_loader_dll();
 	void _unload_loader_dll();
 	void _destroy_context_now(void *p_ctx);
@@ -93,14 +102,16 @@ public:
 	static void create_singleton();
 	static void destroy_singleton();
 
-	// Called by the Vulkan driver for the main rendering device only.
-	bool post_vulkan_device_init(void *p_vk_physical_device, void *p_vk_device, void *p_vk_get_device_proc_addr);
-	bool is_bound_to_device(void *p_vk_device) const { return vulkan_bound && vk_device == p_vk_device; }
+	// Called by the Vulkan driver for its main rendering device. Only remembers the device; loads nothing.
+	// True when p_vk_device is the registered device (the driver then calls shutdown() before destroying it).
+	bool register_device(void *p_vk_physical_device, void *p_vk_device, void *p_vk_get_device_proc_addr);
 	// Waits for the GPU, destroys every context and unloads the DLL. Safe to call more than once.
 	void shutdown();
 
-	bool is_available() const { return vulkan_bound; }
-	bool is_fsr3_supported() const { return vulkan_bound && fsr3_supported; }
+	// True once the SDK is loaded and bound (never before something asked for FSR 3.1/4).
+	bool is_available() const { return vulkan_bound.load(); }
+	// Loads and binds the SDK on first use. False without the DLLs or on an unsupported GPU.
+	bool is_fsr3_supported();
 	String get_sdk_version() const;
 
 	// Render thread, before queueing a dispatch: makes sure the viewport's context exists for these sizes
@@ -109,6 +120,7 @@ public:
 	// Render thread, inside a RenderingDevice driver callback. On failure records a plain bilinear blit.
 	bool evaluate_fsr3(const FSR3DispatchParams &p_params);
 	void queue_free_viewport(uint32_t p_viewport_id);
+	// Render thread, once per frame: destroys contexts the GPU is done with (after a resize or a freed viewport).
 	void process_deferred_frees();
 
 	FidelityFXManager();

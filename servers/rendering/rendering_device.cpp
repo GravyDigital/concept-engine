@@ -8887,28 +8887,14 @@ Vector<uint8_t> RenderingDevice::_load_pipeline_cache() {
 void RenderingDevice::update_pipeline_cache(bool p_closing) {
 	ERR_FAIL_COND(!pipeline_cache_enabled);
 
-	// Use a dedicated mutex instead of _thread_safe_ so PSO cache checks/serialization
-	// never stall the render thread during gameplay.
-	MutexLock lock(pipeline_cache_mutex);
-
-	if (!p_closing) {
-		const uint64_t now_ms = OS::get_singleton()->get_ticks_msec();
-		if (now_ms - pipeline_cache_last_check_ms < 2000) {
-			return;
-		}
-		pipeline_cache_last_check_ms = now_ms;
-	}
+	_THREAD_SAFE_METHOD_
 
 	{
 		bool still_saving = pipeline_cache_save_task != WorkerThreadPool::INVALID_TASK_ID && !WorkerThreadPool::get_singleton()->is_task_completed(pipeline_cache_save_task);
 		if (still_saving) {
 			if (p_closing) {
-				WorkerThreadPool::TaskID task_to_wait = pipeline_cache_save_task;
+				WorkerThreadPool::get_singleton()->wait_for_task_completion(pipeline_cache_save_task);
 				pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
-				// Release mutex before waiting so the worker thread can acquire pipeline_cache_mutex.
-				pipeline_cache_mutex.unlock();
-				WorkerThreadPool::get_singleton()->wait_for_task_completion(task_to_wait);
-				pipeline_cache_mutex.lock();
 			} else {
 				// We can't save until the currently running save is done. We'll retry next time; worst case, we'll save when exiting.
 				return;
@@ -8938,9 +8924,7 @@ void RenderingDevice::update_pipeline_cache(bool p_closing) {
 	}
 
 	if (p_closing) {
-		pipeline_cache_mutex.unlock();
 		_save_pipeline_cache(this);
-		pipeline_cache_mutex.lock();
 	} else {
 		pipeline_cache_save_task = WorkerThreadPool::get_singleton()->add_native_task(&_save_pipeline_cache, this, false, "PipelineCacheSave");
 	}
@@ -8949,11 +8933,9 @@ void RenderingDevice::update_pipeline_cache(bool p_closing) {
 void RenderingDevice::_save_pipeline_cache(void *p_data) {
 	RenderingDevice *self = static_cast<RenderingDevice *>(p_data);
 
-	Vector<uint8_t> cache_blob;
-	{
-		MutexLock lock(self->pipeline_cache_mutex);
-		cache_blob = self->driver->pipeline_cache_serialize();
-	}
+	self->_thread_safe_.lock();
+	Vector<uint8_t> cache_blob = self->driver->pipeline_cache_serialize();
+	self->_thread_safe_.unlock();
 
 	if (cache_blob.is_empty()) {
 		return;
@@ -10163,7 +10145,8 @@ void RenderingDevice::_bind_methods() {
 
 void RenderingDevice::shutdown_external_sdks() {
 	ERR_RENDER_THREAD_GUARD();
-	if (driver == nullptr) {
+	// Nothing loaded (every project that doesn't use DLSS, Reflex or FSR 3.1/4): exit exactly as on stock.
+	if (driver == nullptr || !driver->has_external_sdks()) {
 		return;
 	}
 	if (!frames.is_empty()) {

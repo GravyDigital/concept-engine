@@ -7,8 +7,10 @@
 /*   --check-scripts[-warnings]  parse and type-check every .gd, then quit  */
 /*   --log-json <file>           every error and warning as a JSON line     */
 /*   --profile-gdscript <file>   per-function GDScript time, written on exit */
-/*   --inspect <port>            a read-only JSON view of the running game   */
-/*                               on 127.0.0.1:<port>                        */
+/*   --inspect <port>            a JSON view of the running game on         */
+/*                               127.0.0.1:<port>; changes nothing, writes  */
+/*                               only screenshots, into --inspect-dir <dir> */
+/*                               (default user://inspect)                   */
 /**************************************************************************/
 
 #pragma once
@@ -21,6 +23,7 @@ public:
 	static void set_log_json(const String &p_path);
 	static void set_profile_path(const String &p_path);
 	static void set_inspect_port(int p_port);
+	static void set_inspect_dir(const String &p_dir);
 	// After the standard loggers: the JSON logger (and the inspector's error list), when either flag is set.
 	static void install_logger();
 

@@ -1826,7 +1826,6 @@ void GI::SDFGI::debug_probes(RID p_framebuffer, const uint32_t p_view_count, con
 
 // The general SDFGI buffer for a camera at p_cam_origin (its cascade positions are relative to it).
 void GI::SDFGI::fill_data(SDFGIData &sdfgi_data, const Vector3 &p_cam_origin, RID p_camera_attributes) const {
-
 	sdfgi_data.grid_size[0] = cascade_size;
 	sdfgi_data.grid_size[1] = cascade_size;
 	sdfgi_data.grid_size[2] = cascade_size;
@@ -1895,16 +1894,19 @@ void GI::SDFGI::fill_data(SDFGIData &sdfgi_data, const Vector3 &p_cam_origin, RI
 			c.exposure_normalization = exposure_normalization / cascades[i].baked_exposure_normalization;
 		}
 	}
-
 }
 
 // Concept Engine: the diffuse light SDFGI gives each point, as the live renderer reads it (sdfgi_sample.glsl).
 // p_points: per point its world position then its world normal (6 floats). Returns 16 floats a point:
 // (c0.rgb, found), (cx.rgb, 0), (cy.rgb, 0), (cz.rgb, 0), the irradiance's linear fit E(d) = c0 + c . d.
+// found is SDFGI's share, as the live alpha: 0 outside every cascade, below 1 where the last cascade fades
+// out into the environment's ambient light.
 // For bake tools: compiles its shader on first use and stalls on the read-back.
 PackedFloat32Array GI::SDFGI::sample_points(const Vector3 &p_origin, const PackedFloat32Array &p_points, int p_mode, int p_min_cascade) {
 	PackedFloat32Array ret;
 	ERR_FAIL_COND_V_MSG(p_points.size() == 0 || p_points.size() % 6 != 0, ret, "viewport_sdfgi_sample: points must be 6 floats each (position, normal).");
+	ERR_FAIL_COND_V_MSG(p_mode < 0 || p_mode > 1, ret, "viewport_sdfgi_sample: mode must be 0 (surface) or 1 (free-space probe).");
+	ERR_FAIL_COND_V_MSG(p_min_cascade >= int(cascades.size()), ret, vformat("viewport_sdfgi_sample: min_cascade must be -1 or below the cascade count (%d).", int(cascades.size())));
 	const uint32_t count = p_points.size() / 6;
 
 	if (gi->sdfgi_shader.sample_shader.is_null()) {
@@ -1917,7 +1919,8 @@ PackedFloat32Array GI::SDFGI::sample_points(const Vector3 &p_origin, const Packe
 	}
 
 	SDFGIData data = {};
-	fill_data(data, p_origin, RID());
+	// The same exposure normalization as the last frame drawn (stale RIDs are ignored by fill_data's is_valid()).
+	fill_data(data, p_origin, RSG::camera_attributes->owns_camera_attributes(last_camera_attributes) ? last_camera_attributes : RID());
 
 	RD *rd = RD::get_singleton();
 	RID ubo = rd->uniform_buffer_create(sizeof(SDFGIData), Span<uint8_t>((const uint8_t *)&data, sizeof(SDFGIData)));
@@ -2024,6 +2027,7 @@ void GI::SDFGI::pre_process_gi(const Transform3D &p_transform, RenderDataRD *p_r
 	/* Update general SDFGI Buffer */
 
 	SDFGIData sdfgi_data;
+	last_camera_attributes = p_render_data->camera_attributes;
 	fill_data(sdfgi_data, p_transform.origin, p_render_data->camera_attributes);
 
 	RD::get_singleton()->buffer_update(gi->sdfgi_ubo, 0, sizeof(SDFGIData), &sdfgi_data);
