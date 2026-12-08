@@ -165,5 +165,8 @@
 | **Concept Engine v2 (DLSS Quality + Reflex Boost + Contact Shadows + Shadow Cache)** | 1715×965 → 2560×1440 | **`88.35`** | **`3.75`** | **`11.319`** | **`1,237`** | **+13.7% vs. Stock** with all opt-in FX ON |
 | **Concept Engine v3 (Fixed DLSS 4.5 Quality + Split Shadow Cache + Reflex Boost + AVX2 Jolt/Math/Skeleton/Culling + PSO Fix)** | 1715×965 → 2560×1440 | **`137.34`** | **`17.35`** | **`7.281`** | **`1,923`** | **+76.7% Avg FPS / 7.1× 1% Low vs. Stock** |
 | **Concept Engine v3 (DLSS 4.5 Quality + DLSS-G 2× MFG + Opt-in FX)** | 1715×965 → 2560×1440 | **`109.64`** (~219 disp) | **`4.73`** | **`9.121`** | **`1,535`** | Verified live 2× MFG (up to 4× supported on RTX 5080) |
+| **Stock Godot 4.8 RC 2 (v0.1.62 Locked-Camera 6v6, SDFGI ON, Native)** | 2560×1440 → 2560×1440 | `83.02` | `13.39` | `12.046` | `1,437` | `1,486 draws` / `2,448 objs` baseline |
+| **Concept Engine v5 Full LTO (v0.1.62 Locked-Camera 6v6, SDFGI ON, Native)** | 2560×1440 → 2560×1440 | **`103.15`** | **`63.47`** | **`9.694`** | **`1,542`** | **+24.2% Avg FPS / 4.74× 1% Low vs. Stock (No DLSS)** |
+| **Concept Engine v5 Full LTO (v0.1.62 Locked-Camera 6v6, SDFGI ON, DLSS 4.5 Quality)** | 1715×965 → 2560×1440 | **`119.66`** | **`86.99`** | **`8.357`** | **`1,748`** | **+44.1% Avg FPS / 6.50× 1% Low vs. Stock (0 FG)** |
 
 *(Reference static-scene baseline without bots, Stock 4.8 RC 2, 2560×1440 Bilinear 1.0x: `477.62 Avg FPS`, `271.69 1% Low FPS`, `2.094 ms`.)*
