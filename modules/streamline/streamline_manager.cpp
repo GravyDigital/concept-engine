@@ -217,13 +217,14 @@ bool StreamlineManager::pre_vulkan_init() {
 
 	auto p_slInit = reinterpret_cast<PFun_slInit *>(fn_slInit);
 
-	// The Editor / Project Manager creates many small secondary Vulkan swapchains for tooltips,
-	// popup menus, dropdowns, and floating windows. sl.dlss_g's swapchain interposer rejects
-	// small/secondary swapchains with VK_ERROR_INITIALIZATION_FAILED (-3).
-	// Use manual hooking without DLSS-G in Editor / Project Manager (full DLSS 4.5 viewport support
-	// stays active, and full DLSS-G MFG + interposer hooking activates whenever playing the game).
+	// Only use automatic Vulkan interposer hooking + sl.dlss_g when Frame Generation is explicitly enabled
+	// in a running game. Keeping the interposer off by default eliminates per-call Vulkan / 6-buffer swapchain
+	// overhead in both the Editor and non-FG gameplay while keeping DLSS 4.5, DLAA, and Reflex at full speed.
 	const bool is_editor_or_pm = Engine::get_singleton()->is_editor_hint() || Engine::get_singleton()->is_project_manager_hint();
-	if (is_editor_or_pm) {
+	const bool want_dlss_g = !is_editor_or_pm &&
+			ProjectSettings::get_singleton() &&
+			int(ProjectSettings::get_singleton()->get_setting("rendering/anti_aliasing/dlss_frame_generation", 0)) > 0;
+	if (!want_dlss_g) {
 		fn_vkGetInstanceProcAddr = nullptr;
 	}
 
@@ -266,7 +267,7 @@ bool StreamlineManager::pre_vulkan_init() {
 		sl::kFeatureReflex,
 		sl::kFeaturePCL,
 	};
-	if (is_editor_or_pm) {
+	if (!want_dlss_g) {
 		pref.featuresToLoad = kEditorFeaturesToLoad;
 		pref.numFeaturesToLoad = sizeof(kEditorFeaturesToLoad) / sizeof(kEditorFeaturesToLoad[0]);
 	} else {
