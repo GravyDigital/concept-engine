@@ -31,9 +31,16 @@
 #include "render_scene_buffers_rd.h"
 #include "render_scene_buffers_rd.compat.inc"
 
-#include "core/config/project_settings.h"
 #include "core/object/class_db.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
+#include "core/templates/safe_refcount.h"
+
+#ifdef STREAMLINE_ENABLED
+#include "modules/streamline/streamline_manager.h"
+#endif
+#ifdef FIDELITYFX_ENABLED
+#include "modules/fidelityfx/fidelityfx_manager.h"
+#endif
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_server.h" // IWYU pragma: keep // Needed to bind RSE enums.
 #include "servers/rendering/rendering_server_enums.h"
@@ -108,8 +115,9 @@ void RenderSceneBuffersRD::update_samplers() {
 	float computed_mipmap_bias = texture_mipmap_bias;
 
 	if (use_taa || (RSE::scaling_3d_mode_type(scaling_3d_mode) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL)) {
-		// Use negative mipmap LOD bias when temporal upscaling (TAA, FSR2, FSR3, DLSS, DLAA) is enabled
-		// to keep distant textures crisp without over-aliasing.
+		// Use negative mipmap LOD bias when TAA or FSR2 is enabled to compensate for loss of sharpness.
+		// This restores sharpness in still images to be roughly at the same level as without TAA,
+		// but moving scenes will still be blurrier.
 		computed_mipmap_bias -= 0.5;
 	}
 
@@ -124,7 +132,37 @@ void RenderSceneBuffersRD::update_samplers() {
 	samplers = material_storage->samplers_rd_allocate(computed_mipmap_bias, anisotropic_filtering_level);
 }
 
+bool RenderSceneBuffersRD::_uses_sdk_upscaler() const {
+	return scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLAA || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR3;
+}
+
+uint32_t RenderSceneBuffersRD::get_upscaler_viewport_id() {
+	if (upscaler_viewport_id == 0) {
+		static SafeNumeric<uint32_t> next_id;
+		upscaler_viewport_id = next_id.increment();
+		if (upscaler_viewport_id == 0) {
+			upscaler_viewport_id = next_id.increment();
+		}
+	}
+	return upscaler_viewport_id;
+}
+
 void RenderSceneBuffersRD::cleanup() {
+	// Release this viewport's DLSS / FSR 3.1 state once the frames in flight are done with it.
+	if (upscaler_viewport_id != 0) {
+#ifdef STREAMLINE_ENABLED
+		if (StreamlineManager::get_singleton() != nullptr) {
+			StreamlineManager::get_singleton()->queue_free_viewport(upscaler_viewport_id);
+		}
+#endif
+#ifdef FIDELITYFX_ENABLED
+		if (FidelityFXManager::get_singleton() != nullptr) {
+			FidelityFXManager::get_singleton()->queue_free_viewport(upscaler_viewport_id);
+		}
+#endif
+		upscaler_viewport_id = 0;
+	}
+
 	// Free our data buffers (but don't destroy them)
 	for (KeyValue<StringName, Ref<RenderBufferCustomDataRD>> &E : data_buffers) {
 		E.value->free_data();
@@ -183,7 +221,8 @@ void RenderSceneBuffersRD::configure(const RenderSceneBuffersConfiguration *p_co
 
 	// Create our color buffer.
 	const bool resolve_target = msaa_3d != RSE::VIEWPORT_MSAA_DISABLED;
-	create_texture(RB_SCOPE_BUFFERS, RB_TEX_COLOR, get_base_data_format(), get_color_usage_bits(resolve_target, false, can_be_storage));
+	// DLSS / FSR 3.1 fall back to a blit from this texture if their dispatch ever fails.
+	create_texture(RB_SCOPE_BUFFERS, RB_TEX_COLOR, get_base_data_format(), get_color_usage_bits(resolve_target, false, can_be_storage) | (_uses_sdk_upscaler() ? uint32_t(RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT) : 0u));
 
 	// TODO: Detect when it is safe to use RD::TEXTURE_USAGE_TRANSIENT_BIT for RB_TEX_DEPTH, RB_TEX_COLOR_MSAA and/or RB_TEX_DEPTH_MSAA.
 	// (it means we cannot sample from it, we cannot copy from/to it) to save VRAM (and maybe performance too).
@@ -202,8 +241,7 @@ void RenderSceneBuffersRD::configure(const RenderSceneBuffersConfiguration *p_co
 
 	// VRS (note, our vrs object will only be set if VRS is supported)
 	RID vrs_texture;
-	const bool dynamic_vrs_enabled = (view_count == 1) && ProjectSettings::get_singleton() && bool(ProjectSettings::get_singleton()->get_setting("rendering/vrs/dynamic_vrs", false));
-	if (vrs && (vrs_mode != RSE::VIEWPORT_VRS_DISABLED || dynamic_vrs_enabled)) {
+	if (vrs && vrs_mode != RSE::VIEWPORT_VRS_DISABLED) {
 		vrs_texture = create_texture(RB_SCOPE_VRS, RB_TEXTURE, get_vrs_format(), get_vrs_usage_bits(), RD::TEXTURE_SAMPLES_1, vrs->get_vrs_texture_size(internal_size));
 	}
 
@@ -723,6 +761,9 @@ void RenderSceneBuffersRD::ensure_upscaled() {
 	if (!has_upscaled_texture()) {
 		uint32_t usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | (can_be_storage ? RD::TEXTURE_USAGE_STORAGE_BIT : 0) | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
 		usage_bits |= RD::TEXTURE_USAGE_INPUT_ATTACHMENT_BIT;
+		if (_uses_sdk_upscaler()) {
+			usage_bits |= RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+		}
 		create_texture(RB_SCOPE_BUFFERS, RB_TEX_COLOR_UPSCALED, get_base_data_format(), usage_bits, RD::TEXTURE_SAMPLES_1, target_size);
 	}
 }

@@ -210,6 +210,7 @@ public:
 	virtual void environment_set_sdfgi_frames_to_update_light(RSE::EnvironmentSDFGIFramesToUpdateLight p_update) override;
 
 	virtual Ref<Image> environment_bake_panorama(RID p_env, bool p_bake_irradiance, const Size2i &p_size) override;
+	virtual PackedFloat32Array sdfgi_sample(const Ref<RenderSceneBuffers> &p_render_buffers, const Vector3 &p_origin, const PackedFloat32Array &p_points, int p_mode, int p_min_cascade) override;
 
 	_FORCE_INLINE_ bool is_using_physical_light_units() {
 		return use_physical_light_units;

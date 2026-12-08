@@ -465,9 +465,10 @@ Error RenderingContextDriverVulkan::_initialize_instance_extensions() {
 	}
 
 #ifdef STREAMLINE_ENABLED
-	if (StreamlineManager::get_singleton()->pre_vulkan_init()) {
+	// Streamline (DLSS / Reflex) must be initialized before the instance exists; its extensions are optional.
+	if (StreamlineManager::get_singleton() != nullptr && StreamlineManager::get_singleton()->pre_vulkan_init()) {
 		for (const String &ext : StreamlineManager::get_singleton()->get_required_vulkan_instance_extensions()) {
-			CharString ext_cs = ext.utf8();
+			const CharString ext_cs = ext.utf8();
 			if (!requested_instance_extensions.has(ext_cs)) {
 				_register_requested_instance_extension(ext_cs, false);
 			}
@@ -921,18 +922,9 @@ Error RenderingContextDriverVulkan::initialize() {
 	Error err;
 
 #ifdef USE_VOLK
-#ifdef STREAMLINE_ENABLED
-	StreamlineManager *sl_mgr_init = StreamlineManager::get_singleton();
-	if (sl_mgr_init != nullptr && sl_mgr_init->pre_vulkan_init() && sl_mgr_init->get_vk_get_instance_proc_addr() != nullptr) {
-		volkInitializeCustom(reinterpret_cast<PFN_vkGetInstanceProcAddr>(sl_mgr_init->get_vk_get_instance_proc_addr()));
-	} else if (volkInitialize() != VK_SUCCESS) {
-		return FAILED;
-	}
-#else
 	if (volkInitialize() != VK_SUCCESS) {
 		return FAILED;
 	}
-#endif
 #endif
 
 	err = _initialize_vulkan_version();
@@ -1117,18 +1109,5 @@ bool RenderingContextDriverVulkan::queue_family_supports_present(VkPhysicalDevic
 const RenderingContextDriverVulkan::Functions &RenderingContextDriverVulkan::functions_get() const {
 	return functions;
 }
-
-#ifdef STREAMLINE_ENABLED
-void RenderingContextDriverVulkan::streamline_post_device_init(VkPhysicalDevice p_physical_device, VkDevice p_device, uint32_t p_graphics_family, uint32_t p_graphics_index, uint32_t p_compute_family, uint32_t p_compute_index) const {
-	StreamlineManager::get_singleton()->post_vulkan_device_init(
-			(void *)instance,
-			(void *)p_physical_device,
-			(void *)p_device,
-			p_graphics_family,
-			p_graphics_index,
-			p_compute_family,
-			p_compute_index);
-}
-#endif
 
 #endif // VULKAN_ENABLED

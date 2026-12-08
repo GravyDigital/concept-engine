@@ -3,13 +3,4 @@ from misc.utility.scons_hints import *
 
 Import("env")
 
-if env["arch"] == "x86_64":
-    env_avx2 = env.Clone()
-    if env.msvc:
-        env_avx2.AppendUnique(CCFLAGS=["/arch:AVX2"])
-    else:
-        env_avx2.AppendUnique(CCFLAGS=["-mavx2", "-mfma"])
-    env_avx2.add_source_files(env.core_sources, ["variant_op.cpp"])
-    env.add_source_files(env.core_sources, [f for f in env.Glob("*.cpp") if f.name != "variant_op.cpp"])
-else:
-    env.add_source_files(env.core_sources, "*.cpp")
+env.add_source_files(env.core_sources, "*.cpp")

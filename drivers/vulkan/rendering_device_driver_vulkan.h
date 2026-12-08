@@ -168,6 +168,21 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	bool pipeline_cache_control_support = false;
 	bool device_fault_support = false;
 	bool framebuffer_depth_resolve = false;
+	// Upscaler SDKs (Streamline / FidelityFX): Vulkan 1.2 timeline semaphores, enabled only when Streamline asks for them.
+	bool timeline_semaphore_support = false;
+	bool timeline_semaphore_enabled = false;
+	bool descriptor_indexing_support = false;
+	bool descriptor_indexing_enabled = false;
+	VkPhysicalDeviceDescriptorIndexingFeatures descriptor_indexing_supported_features = {};
+	// True when this driver owns the device the upscaler SDKs are bound to (never for local devices).
+	bool upscaler_sdks_bound = false;
+	// The loader's swapchain functions, put back when Streamline shuts down (its proxies go with its DLL).
+	bool swapchain_functions_hooked = false;
+	PFN_vkCreateSwapchainKHR original_create_swapchain = nullptr;
+	PFN_vkDestroySwapchainKHR original_destroy_swapchain = nullptr;
+	PFN_vkGetSwapchainImagesKHR original_get_swapchain_images = nullptr;
+	PFN_vkAcquireNextImageKHR original_acquire_next_image = nullptr;
+	PFN_vkQueuePresentKHR original_queue_present = nullptr;
 #if defined(VK_TRACK_DEVICE_MEMORY)
 	bool device_memory_report_support = false;
 #endif
@@ -205,6 +220,12 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	void _choose_vrs_capabilities();
 	Error _add_queue_create_info(LocalVector<VkDeviceQueueCreateInfo> &r_queue_create_info);
 	Error _initialize_device(const LocalVector<VkDeviceQueueCreateInfo> &p_queue_create_info);
+	void _initialize_upscaler_sdks();
+
+public:
+	virtual void shutdown_external_sdks() override final;
+
+private:
 	Error _initialize_allocator();
 	Error _initialize_pipeline_cache();
 	VkResult _create_render_pass(VkDevice p_device, const VkRenderPassCreateInfo2 *p_create_info, const VkAllocationCallbacks *p_allocator, VkRenderPass *p_render_pass);

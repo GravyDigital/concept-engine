@@ -2370,6 +2370,11 @@ int GDScriptLanguage::profiling_get_accumulated_data(ProfilingInfo *r_info_arr, 
 		r_info_arr[current].self_time = func.profile.self_time.get();
 		r_info_arr[current].total_time = func.profile.total_time.get();
 		r_info_arr[current].signature = func.profile.signature;
+		if (func.profile.signature.is_empty()) {
+			// Concept Engine: the compiler names functions only while a debugger is attached; for --profile-gdscript
+			// without one, the same "path::line::name" form from what the function keeps anyway.
+			r_info_arr[current].signature = String(func.get_source()) + "::" + itos(func._initial_line) + "::" + String(func.get_name());
+		}
 		current++;
 
 		int nat_time = 0;

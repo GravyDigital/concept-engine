@@ -619,6 +619,8 @@ public:
 	virtual void viewport_set_occlusion_culling_build_quality(RSE::ViewportOcclusionCullingBuildQuality p_quality) = 0;
 
 	virtual int viewport_get_render_info(RID p_viewport, RSE::ViewportRenderInfoType p_type, RSE::ViewportRenderInfo p_info) = 0;
+	// Concept Engine: the viewport's live diffuse SDFGI at points, for bake tools (doc: RenderingServer.xml).
+	virtual PackedFloat32Array viewport_sdfgi_sample(RID p_viewport, const Vector3 &p_origin, const PackedFloat32Array &p_points, int p_mode = 0, int p_min_cascade = -1) = 0;
 
 	virtual void viewport_set_debug_draw(RID p_viewport, RSE::ViewportDebugDraw p_draw) = 0;
 

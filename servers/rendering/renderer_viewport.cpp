@@ -174,31 +174,16 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 
 			RenderingServerEnums::ViewportMSAA msaa_3d = p_viewport->msaa_3d;
 
-#ifdef STREAMLINE_ENABLED
-			// Auto-enable DLSS Quality (0.67x) by default on supported NVIDIA RTX hardware in-game
-			// when no explicit upscaler was chosen (keeps project.godot 100% stock-compatible).
-			if (!Engine::get_singleton()->is_editor_hint() &&
-					(scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_OFF || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_BILINEAR) &&
-					Math::is_equal_approx(scaling_3d_scale, 1.0f) &&
-					OS::get_singleton()->get_current_rendering_method() == "forward_plus" &&
-					ProjectSettings::get_singleton() &&
-					bool(ProjectSettings::get_singleton()->get_setting("rendering/nvidia/auto_enable_dlss", false)) &&
-					StreamlineManager::get_singleton()->is_dlss_supported()) {
-				scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_DLSS;
-				scaling_3d_scale = 0.67f;
-				scaling_type = RSE::scaling_3d_mode_type(scaling_3d_mode);
-			}
-#endif
-
 			if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLAA) {
 				bool dlss_ok = false;
 #ifdef STREAMLINE_ENABLED
-				if (StreamlineManager::get_singleton()->is_dlss_supported()) {
+				// The DLSS integration is mono only (one view, one history); stereo uses FSR 2.2.
+				if (p_viewport->view_count == 1 && StreamlineManager::get_singleton() != nullptr && StreamlineManager::get_singleton()->is_dlss_supported()) {
 					dlss_ok = true;
 				}
 #endif
 				if (!dlss_ok) {
-					WARN_PRINT_ONCE("NVIDIA DLSS/DLAA is not supported or Streamline runtime is unavailable. Falling back to FSR 2.2 scaling.");
+					WARN_PRINT_ONCE("NVIDIA DLSS/DLAA is not available (no supported GPU, no Streamline runtime, or a stereo viewport). Falling back to FSR 2.2 scaling.");
 					scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_FSR2;
 					scaling_type = RSE::scaling_3d_mode_type(scaling_3d_mode);
 				} else {
@@ -215,12 +200,12 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR3) {
 				bool fsr3_ok = false;
 #ifdef FIDELITYFX_ENABLED
-				if (FidelityFXManager::get_singleton()->is_fsr3_supported()) {
+				if (p_viewport->view_count == 1 && FidelityFXManager::get_singleton() != nullptr && FidelityFXManager::get_singleton()->is_fsr3_supported()) {
 					fsr3_ok = true;
 				}
 #endif
 				if (!fsr3_ok) {
-					WARN_PRINT_ONCE("AMD FSR 3.1/4 runtime is unavailable. Falling back to FSR 2.2 scaling.");
+					WARN_PRINT_ONCE("AMD FSR 3.1/4 is not available (no FidelityFX runtime or a stereo viewport). Falling back to FSR 2.2 scaling.");
 					scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_FSR2;
 					scaling_type = RSE::scaling_3d_mode_type(scaling_3d_mode);
 				} else if (msaa_3d != RSE::VIEWPORT_MSAA_DISABLED) {
@@ -1138,6 +1123,10 @@ void RendererViewport::viewport_set_scaling_3d_mode(RID p_viewport, RSE::Viewpor
 			WARN_PRINT_ONCE_ED("NVIDIA DLSS/DLAA 3D scaling is only available when using the Forward+ renderer.");
 			return;
 		}
+		if (p_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR3) {
+			WARN_PRINT_ONCE_ED("AMD FSR 3.1 / 4 3D scaling is only available when using the Forward+ renderer.");
+			return;
+		}
 	}
 	if (rendering_method == "gl_compatibility" && p_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_SPATIAL) {
 		WARN_PRINT_ONCE_ED("MetalFX Spatial 3D scaling is only available when using the Forward+ or Mobile renderer.");
@@ -1655,6 +1644,13 @@ int RendererViewport::viewport_get_render_info(RID p_viewport, RSE::ViewportRend
 	}
 
 	return viewport->render_info.info[p_type][p_info];
+}
+
+PackedFloat32Array RendererViewport::viewport_sdfgi_sample(RID p_viewport, const Vector3 &p_origin, const PackedFloat32Array &p_points, int p_mode, int p_min_cascade) {
+	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
+	ERR_FAIL_NULL_V(viewport, PackedFloat32Array());
+	ERR_FAIL_COND_V_MSG(viewport->render_buffers.is_null(), PackedFloat32Array(), "viewport_sdfgi_sample: the viewport hasn't drawn 3D yet.");
+	return RSG::scene->sdfgi_sample(viewport->render_buffers, p_origin, p_points, p_mode, p_min_cascade);
 }
 
 void RendererViewport::viewport_set_debug_draw(RID p_viewport, RSE::ViewportDebugDraw p_draw) {

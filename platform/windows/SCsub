@@ -50,14 +50,24 @@ env_wrap = env.Clone()
 
 if env["arch"] == "x86_64" and env["library_type"] == "executable":
     env_cpp_check = env.Clone()
+    # This runs before anything else, so it must be plain x86_64 code: no SSE4.2/AVX2 baseline and no LTO
+    # (link-time code generation could otherwise re-generate it with the global instruction set).
+    for flag in ["/d2archSSE42", "/arch:AVX2", "/GL", "-flto", "-flto=thin"]:
+        while flag in env_cpp_check["CCFLAGS"]:
+            env_cpp_check["CCFLAGS"].remove(flag)
+    for flag in ["-mavx2", "-mfma", "-mbmi", "-mbmi2", "-mf16c", "-mlzcnt", "-mmovbe"]:
+        while flag in env_cpp_check["CCFLAGS"]:
+            env_cpp_check["CCFLAGS"].remove(flag)
+    if env["x86_64_avx2"]:
+        env_cpp_check.Append(CPPDEFINES=["GODOT_REQUIRE_AVX2"])
     env_cpp_check.add_source_files(sources, ["cpu_feature_validation.c"])
     if env.msvc:
-        if "/d2archSSE42" in env_cpp_check["CCFLAGS"]:
-            env_cpp_check["CCFLAGS"].remove("/d2archSSE42")
         env.Append(LINKFLAGS=["/ENTRY:ShimMainCRTStartup"])
     else:
         if "-msse4.2" in env_cpp_check["CCFLAGS"]:
             env_cpp_check["CCFLAGS"].remove("-msse4.2")
+        if "-mpopcnt" in env_cpp_check["CCFLAGS"]:
+            env_cpp_check["CCFLAGS"].remove("-mpopcnt")
         env.Append(LINKFLAGS=["-Wl,--entry=ShimMainCRTStartup"])
 
 

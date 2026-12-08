@@ -91,6 +91,11 @@ private:
 	RendererRD::MFXSpatialContext *mfx_spatial_context = nullptr;
 #endif
 
+	// Handle for the DLSS / FSR 3.1 per-viewport state (history, contexts). 0 = none yet.
+	// A fresh handle after every reconfigure, so a resized viewport never reuses old history.
+	uint32_t upscaler_viewport_id = 0;
+	bool _uses_sdk_upscaler() const;
+
 	// Aliasing settings
 	RSE::ViewportMSAA msaa_3d = RSE::VIEWPORT_MSAA_DISABLED;
 	RSE::ViewportScreenSpaceAA screen_space_aa = RSE::VIEWPORT_SCREEN_SPACE_AA_DISABLED;
@@ -242,6 +247,7 @@ public:
 	_FORCE_INLINE_ Size2i get_internal_size() const { return internal_size; }
 	_FORCE_INLINE_ Size2i get_target_size() const { return target_size; }
 	_FORCE_INLINE_ RSE::ViewportScaling3DMode get_scaling_3d_mode() const { return scaling_3d_mode; }
+	uint32_t get_upscaler_viewport_id();
 	_FORCE_INLINE_ float get_fsr_sharpness() const { return fsr_sharpness; }
 	_FORCE_INLINE_ RSE::ViewportMSAA get_msaa_3d() const { return msaa_3d; }
 	_FORCE_INLINE_ RD::TextureSamples get_texture_samples() const { return texture_samples; }

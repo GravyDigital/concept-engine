@@ -5,9 +5,25 @@
 #include "core/math/vector2.h"
 #include "core/math/vector2i.h"
 #include "core/object/object.h"
+#include "core/os/mutex.h"
 #include "core/string/ustring.h"
+#include "core/templates/hash_map.h"
+#include "core/templates/hash_set.h"
+#include "core/templates/local_vector.h"
+#include "core/templates/safe_refcount.h"
 #include "core/templates/vector.h"
 
+#include <atomic>
+
+// NVIDIA Streamline integration: DLSS Super Resolution / DLAA and NVIDIA Reflex.
+// Everything is loaded at runtime from the signed sl.interposer.dll next to the executable.
+// When the DLL is missing, unsigned or the GPU is unsupported, nothing here runs and the
+// renderer falls back to the stock upscalers.
+//
+// Threading:
+// - begin_frame(), apply_reflex_mode() and the "main" Reflex markers run on the main thread.
+// - begin_render_frame(), the "render" Reflex markers, prepare/evaluate and viewport frees run
+//   on the render thread.
 class StreamlineManager : public Object {
 	GDCLASS(StreamlineManager, Object);
 
@@ -20,18 +36,13 @@ public:
 		uint32_t vk_usage = 0;
 		uint32_t width = 0;
 		uint32_t height = 0;
-		uint32_t mip_levels = 1;
-		uint32_t array_layers = 1;
 	};
 
 	struct DLSSDispatchParams {
 		uint32_t viewport_id = 0;
 		bool is_dlaa = false;
-		bool reset_accumulation = false;
-		bool use_auto_exposure = false;
+		bool reset = false;
 		bool orthographic = false;
-		float pre_exposure = 1.0f;
-		float delta_time_ms = 16.666f;
 		float z_near = 0.05f;
 		float z_far = 4000.0f;
 		float fovy_rad = 1.22173f;
@@ -44,44 +55,73 @@ public:
 		Projection cam_projection;
 		Projection prev_cam_projection;
 
+		void *frame_token = nullptr;
 		void *vk_command_buffer = nullptr;
 		VulkanImageResource color_in;
 		VulkanImageResource color_out;
 		VulkanImageResource depth;
 		VulkanImageResource motion_vectors;
-		VulkanImageResource exposure;
-		VulkanImageResource reactive;
+	};
+
+	enum ReflexMarker {
+		MARKER_SIMULATION_START = 0,
+		MARKER_SIMULATION_END = 1,
+		MARKER_RENDERSUBMIT_START = 2,
+		MARKER_RENDERSUBMIT_END = 3,
+		MARKER_PRESENT_START = 4,
+		MARKER_PRESENT_END = 5,
 	};
 
 private:
 	static StreamlineManager *singleton;
 
 	void *interposer_module = nullptr;
-	bool dll_loaded = false;
 	bool sl_initialized = false;
 	bool vulkan_bound = false;
 
 	bool dlss_supported = false;
-	bool dlss_rr_supported = false;
-	bool dlss_g_supported = false;
 	bool reflex_supported = false;
 	bool pcl_supported = false;
 
-	uint32_t dlss_g_max_frames_to_generate = 0;
-	uint32_t frame_counter = 0;
-	void *current_frame_token = nullptr;
-	int active_reflex_mode = 0;
-	int active_dlss_g_mode = 0;
-	int last_dlss_g_status = -1;
-	int last_dlss_g_presented_frames = 0;
-	void *fn_vkGetInstanceProcAddr = nullptr;
+	void *vk_device = nullptr;
+	void *fn_vkDeviceWaitIdle = nullptr;
+	void *fn_vkCmdPipelineBarrier = nullptr;
+	void *fn_vkCmdBlitImage = nullptr;
+	void *fn_proxy_vkGetInstanceProcAddr = nullptr;
+	void *fn_proxy_vkGetDeviceProcAddr = nullptr;
 
+	// Main-thread frame state.
+	uint32_t main_frame_index = 0;
+	void *main_frame_token = nullptr;
+	bool reflex_frame_started = false;
+	// Render-thread frame state.
+	void *render_frame_token = nullptr;
+	// The main-thread frame index the last render frame adopted (UINT32_MAX: none).
+	uint32_t last_adopted_frame_index = UINT32_MAX;
+	uint32_t render_fallback_frame_index = 0x80000000u;
+	uint64_t render_fallback_frame = UINT64_MAX;
+
+	std::atomic<int> active_reflex_mode{ 0 };
+	std::atomic<int> dlss_preset{ 0 };
+
+	struct FeatureRequirementInfo {
+		Vector<String> vk_features;
+		uint32_t extra_queues = 0;
+	};
+	HashMap<uint32_t, FeatureRequirementInfo> feature_requirements;
 	Vector<String> required_vk_instance_extensions;
 	Vector<String> required_vk_device_extensions;
-	Vector<String> required_vk_features_12;
-	Vector<String> required_vk_features_13;
+	HashSet<String> required_vk_features;
 
-	// Dynamically resolved core Streamline function pointers (no static .lib linking).
+	struct PendingFree {
+		uint32_t viewport_id = 0;
+		uint64_t frame = 0;
+	};
+	Mutex pending_free_mutex;
+	LocalVector<PendingFree> pending_frees;
+	HashSet<uint32_t> used_viewports;
+
+	// Dynamically resolved Streamline functions (no static .lib linking).
 	void *fn_slInit = nullptr;
 	void *fn_slShutdown = nullptr;
 	void *fn_slSetVulkanInfo = nullptr;
@@ -94,81 +134,77 @@ private:
 	void *fn_slEvaluateFeature = nullptr;
 	void *fn_slFreeResources = nullptr;
 
-	// Dynamically resolved feature function pointers (via slGetFeatureFunction).
 	void *fn_slDLSSSetOptions = nullptr;
-	void *fn_slDLSSGetOptimalSettings = nullptr;
-	void *fn_slDLSSDSetOptions = nullptr;
-	void *fn_slDLSSGSetOptions = nullptr;
-	void *fn_slDLSSGGetState = nullptr;
 	void *fn_slReflexSetOptions = nullptr;
 	void *fn_slReflexSleep = nullptr;
 	void *fn_slPCLSetMarker = nullptr;
 
 	bool _load_interposer_dll();
+	void _unload_interposer_dll();
 	void _collect_feature_requirements(uint32_t p_feature_id);
-	void _resolve_feature_functions();
+	bool _feature_requirements_met(uint32_t p_feature_id, const HashSet<String> &p_enabled_vk_features) const;
+	void _set_marker(int p_marker, void *p_token);
+	void _send_reflex_options(int p_mode);
+	void _free_viewport_now(uint32_t p_viewport_id);
+	void _record_fallback_blit(const DLSSDispatchParams &p_params) const;
 
 protected:
 	static void _bind_methods();
 
 public:
-	static StreamlineManager *get_singleton();
+	static StreamlineManager *get_singleton() { return singleton; }
+	static void create_singleton();
 	static void destroy_singleton();
 
-	// Lifecycle hooks called by RenderingContextDriverVulkan.
-	bool pre_vulkan_init();
-	bool post_vulkan_device_init(
-			void *p_vk_instance,
-			void *p_vk_physical_device,
-			void *p_vk_device,
-			uint32_t p_graphics_queue_family,
-			uint32_t p_graphics_queue_index,
-			uint32_t p_compute_queue_family,
-			uint32_t p_compute_queue_index);
-	void shutdown();
+	// ----- Vulkan lifecycle (called by the Vulkan drivers) -----
 
-	// Vulkan extension & feature requirements queried before instance/device creation.
+	// Before the Vulkan instance is created. Returns true when Streamline is initialized.
+	bool pre_vulkan_init();
+	bool is_initialized() const { return sl_initialized; }
 	const Vector<String> &get_required_vulkan_instance_extensions() const { return required_vk_instance_extensions; }
 	const Vector<String> &get_required_vulkan_device_extensions() const { return required_vk_device_extensions; }
-	const Vector<String> &get_required_vulkan_features_12() const { return required_vk_features_12; }
-	const Vector<String> &get_required_vulkan_features_13() const { return required_vk_features_13; }
+	bool requires_vulkan_feature(const String &p_name) const { return required_vk_features.has(p_name); }
+	// Manual hooking: Streamline's proxies for the swapchain/surface functions it intercepts.
+	void *get_instance_proc_proxy(void *p_vk_instance, const char *p_name) const;
+	void *get_device_proc_proxy(void *p_vk_device, const char *p_name) const;
+	// After the Vulkan device is created. p_enabled_vk_features: the Vulkan 1.2/1.3 feature names the device enabled.
+	bool post_vulkan_device_init(void *p_vk_instance, void *p_vk_physical_device, void *p_vk_device, uint32_t p_graphics_queue_family, uint32_t p_graphics_queue_index, const HashSet<String> &p_enabled_vk_features, void *p_vk_get_device_proc_addr);
+	// Waits for the GPU, releases every Streamline resource and unloads the DLL. Safe to call more than once.
+	void shutdown();
 
-	// Runtime feature availability queries.
+	// ----- Queries -----
 	bool is_available() const { return sl_initialized && vulkan_bound; }
-	bool is_dlss_supported() const { return is_available() && dlss_supported && fn_slDLSSSetOptions != nullptr; }
-	bool is_dlss_rr_supported() const { return is_available() && dlss_rr_supported && fn_slDLSSDSetOptions != nullptr; }
-	bool is_dlss_g_supported() const { return is_available() && dlss_g_supported && fn_slDLSSGSetOptions != nullptr; }
-	bool is_reflex_supported() const { return is_available() && reflex_supported && fn_slReflexSetOptions != nullptr; }
-	int get_dlss_g_max_frames_to_generate() const { return int(dlss_g_max_frames_to_generate); }
+	bool is_dlss_supported() const { return is_available() && dlss_supported; }
+	bool is_reflex_supported() const { return is_available() && reflex_supported; }
 	String get_sdk_version() const;
 
-	enum ReflexMarker {
-		MARKER_SIMULATION_START = 0,
-		MARKER_SIMULATION_END = 1,
-		MARKER_RENDERSUBMIT_START = 2,
-		MARKER_RENDERSUBMIT_END = 3,
-		MARKER_PRESENT_START = 4,
-		MARKER_PRESENT_END = 5,
-	};
-
-	// DLSS 4.5 evaluation hook called by RendererSceneRenderRD before tone mapping.
-	bool evaluate_dlss(const DLSSDispatchParams &p_params);
-	void free_viewport_resources(uint32_t p_viewport_id);
-
-	// Opt-in NVIDIA Reflex Low-Latency mode & PCL markers (default OFF).
-	void begin_frame();
+	// ----- Settings -----
+	// 0 = NVIDIA's default for each quality mode, 1 = force preset K, 2 = force preset J.
+	void set_dlss_preset(int p_preset);
+	int get_dlss_preset() const { return dlss_preset.load(); }
+	// 0 = off, 1 = on, 2 = on + boost.
 	void apply_reflex_mode(int p_mode);
-	int get_reflex_mode() const { return active_reflex_mode; }
-	void reflex_sleep();
-	void set_reflex_marker(int p_marker);
+	int get_reflex_mode() const { return active_reflex_mode.load(); }
 
-	// Opt-in DLSS 4.5 Multi Frame Generation (DLSS-G / MFG, default OFF).
-	void apply_dlss_g_mode(int p_mode, uint32_t p_viewport_id = 0);
-	int get_dlss_g_mode() const { return active_dlss_g_mode; }
-	void poll_dlss_g_state(uint32_t p_viewport_id = 0);
-	int get_dlss_g_status(uint32_t p_viewport_id = 0) const;
-	int get_dlss_g_presented_frames(uint32_t p_viewport_id = 0) const;
-	void *get_vk_get_instance_proc_addr() const { return fn_vkGetInstanceProcAddr; }
+	// ----- Per-frame -----
+	// Main thread, start of the frame: new frame token, Reflex sleep and SIMULATION_START.
+	void begin_frame();
+	// Main thread, before the frame is handed to the RenderingServer: SIMULATION_END.
+	void end_simulation();
+	void *get_main_frame_token() const { return main_frame_token; }
+	// Render thread, start of RenderingServer::_draw: adopts the main thread's token for this frame
+	// and releases viewport resources the GPU is done with.
+	void begin_render_frame(void *p_frame_token);
+	void *get_render_frame_token();
+	// Render thread Reflex markers (RENDERSUBMIT_* and PRESENT_*).
+	void render_marker(int p_marker);
+
+	// ----- DLSS -----
+	// Render thread, inside a RenderingDevice driver callback. Records DLSS into the command buffer.
+	// On failure it records a plain bilinear blit instead so the output is never left uninitialized.
+	bool evaluate_dlss(const DLSSDispatchParams &p_params);
+	// Render thread. Frees a viewport's DLSS resources once the frames in flight are done with them.
+	void queue_free_viewport(uint32_t p_viewport_id);
 
 	StreamlineManager();
 	~StreamlineManager();

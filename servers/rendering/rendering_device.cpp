@@ -9160,6 +9160,11 @@ void RenderingDevice::finalize() {
 	_submit_transfer_workers();
 	_wait_for_transfer_workers();
 
+	// Normally already done by the RenderingServer; vendor SDKs must go before any swapchain or surface.
+	if (driver != nullptr) {
+		driver->shutdown_external_sdks();
+	}
+
 	// Delete everything the graph has created.
 	draw_graph.finalize();
 
@@ -10154,6 +10159,18 @@ void RenderingDevice::_bind_methods() {
 	BIND_BITFIELD_FLAG(DRAW_IGNORE_STENCIL);
 	BIND_BITFIELD_FLAG(DRAW_CLEAR_ALL);
 	BIND_BITFIELD_FLAG(DRAW_IGNORE_ALL);
+}
+
+void RenderingDevice::shutdown_external_sdks() {
+	ERR_RENDER_THREAD_GUARD();
+	if (driver == nullptr) {
+		return;
+	}
+	if (!frames.is_empty()) {
+		// A new frame is begun afterwards: screen_free() and finalize() still record and submit.
+		_flush_and_stall_for_all_frames();
+	}
+	driver->shutdown_external_sdks();
 }
 
 void RenderingDevice::make_current() {

@@ -346,12 +346,6 @@ CopyEffects::CopyEffects(BitField<RasterEffects> p_raster_effects) {
 			}
 		}
 	}
-
-	if (!raster_effects.has_flag(RASTER_EFFECT_COPY)) {
-		motion_vector_derive.shader.initialize({ "" });
-		motion_vector_derive.shader_version = motion_vector_derive.shader.version_create();
-		motion_vector_derive.pipeline.create_compute_pipeline(motion_vector_derive.shader.version_get_shader(motion_vector_derive.shader_version, 0));
-	}
 }
 
 CopyEffects::~CopyEffects() {
@@ -389,7 +383,7 @@ CopyEffects::~CopyEffects() {
 
 	copy.shader.version_free(copy.shader_version);
 	specular_merge.shader.version_free(specular_merge.shader_version);
-	if (!raster_effects.has_flag(RASTER_EFFECT_COPY)) {
+	if (motion_vector_derive.shader_version.is_valid()) {
 		motion_vector_derive.pipeline.free();
 		motion_vector_derive.shader.version_free(motion_vector_derive.shader_version);
 	}
@@ -1503,6 +1497,13 @@ void CopyEffects::derive_invalid_motion_vectors(RID p_velocity, RID p_depth, con
 	ERR_FAIL_NULL(uniform_set_cache);
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
 	ERR_FAIL_NULL(material_storage);
+
+	// Compiled on first use: only DLSS / FSR 3.1 need it, so other projects never pay for it.
+	if (!motion_vector_derive.shader_version.is_valid()) {
+		motion_vector_derive.shader.initialize({ "" });
+		motion_vector_derive.shader_version = motion_vector_derive.shader.version_create();
+		motion_vector_derive.pipeline.create_compute_pipeline(motion_vector_derive.shader.version_get_shader(motion_vector_derive.shader_version, 0));
+	}
 
 	RID default_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
 	RID shader = motion_vector_derive.shader.version_get_shader(motion_vector_derive.shader_version, 0);

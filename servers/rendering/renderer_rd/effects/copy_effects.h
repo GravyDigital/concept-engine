@@ -356,7 +356,7 @@ private:
 
 	} specular_merge;
 
-	// Derive invalid (-1, -1) motion vectors from depth + camera reprojection (for DLSS/DLSS-G).
+	// Derive invalid (-1, -1) motion vectors from depth + camera reprojection (for DLSS / FSR 3.1).
 
 	struct MotionVectorDerivePushConstant {
 		float reprojection_matrix[16];

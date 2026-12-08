@@ -81,15 +81,6 @@ LightStorage::~LightStorage() {
 	free_reflection_data();
 	free_light_data();
 
-	if (directional_shadow.depth.is_valid()) {
-		RD::get_singleton()->free_rid(directional_shadow.depth);
-		directional_shadow.depth = RID();
-	}
-	if (directional_shadow.static_cache_depth.is_valid()) {
-		RD::get_singleton()->free_rid(directional_shadow.static_cache_depth);
-		directional_shadow.static_cache_depth = RID();
-	}
-
 	for (const KeyValue<int, ShadowCubemap> &E : shadow_cubemaps) {
 		RD::get_singleton()->free_rid(E.value.cubemap);
 	}
@@ -2799,7 +2790,7 @@ void LightStorage::update_directional_shadow_atlas() {
 		tf.format = get_shadow_atlas_depth_format(directional_shadow.use_16_bits);
 		tf.width = directional_shadow.size;
 		tf.height = directional_shadow.size;
-		tf.usage_bits = get_shadow_atlas_depth_usage_bits() | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+		tf.usage_bits = get_shadow_atlas_depth_usage_bits();
 
 		directional_shadow.depth = RD::get_singleton()->texture_create(tf, RD::TextureView());
 		Vector<RID> fb_tex;
@@ -2807,18 +2798,6 @@ void LightStorage::update_directional_shadow_atlas() {
 		directional_shadow.fb = RD::get_singleton()->framebuffer_create(fb_tex);
 	}
 }
-
-void LightStorage::directional_shadow_ensure_static_cache() {
-	if (directional_shadow.static_cache_depth.is_null() && directional_shadow.size > 0) {
-		RD::TextureFormat tf;
-		tf.format = get_shadow_atlas_depth_format(directional_shadow.use_16_bits);
-		tf.width = directional_shadow.size;
-		tf.height = directional_shadow.size;
-		tf.usage_bits = get_shadow_atlas_depth_usage_bits() | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
-		directional_shadow.static_cache_depth = RD::get_singleton()->texture_create(tf, RD::TextureView());
-	}
-}
-
 void LightStorage::directional_shadow_atlas_set_size(int p_size, bool p_16_bits) {
 	p_size = Math::nearest_power_of_2_templated(p_size);
 
@@ -2833,10 +2812,6 @@ void LightStorage::directional_shadow_atlas_set_size(int p_size, bool p_16_bits)
 		RD::get_singleton()->free_rid(directional_shadow.depth);
 		directional_shadow.depth = RID();
 		RendererSceneRenderRD::get_singleton()->base_uniforms_changed();
-	}
-	if (directional_shadow.static_cache_depth.is_valid()) {
-		RD::get_singleton()->free_rid(directional_shadow.static_cache_depth);
-		directional_shadow.static_cache_depth = RID();
 	}
 }
 

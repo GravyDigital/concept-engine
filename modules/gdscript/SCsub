@@ -6,13 +6,10 @@ Import("env_modules")
 
 env_gdscript = env_modules.Clone()
 
-# Compile GDScript VM hot loops with AVX2 + aggressive inlining for faster script execution.
+# The GDScript VM's dispatch loop benefits from MSVC's more aggressive inliner.
 env_gdscript_vm = env_gdscript.Clone()
-if env.msvc:
-    if env["arch"] == "x86_64":
-        env_gdscript_vm.Append(CCFLAGS=["/arch:AVX2", "/Ob3"])
-elif env["arch"] == "x86_64":
-    env_gdscript_vm.Append(CCFLAGS=["-mavx2", "-mfma"])
+if env.msvc and not env.get("use_llvm", False):
+    env_gdscript_vm.Append(CCFLAGS=["/Ob3"])
 
 vm_hot_files = {"gdscript_vm.cpp", "gdscript_function.cpp"}
 for f in Glob("*.cpp"):

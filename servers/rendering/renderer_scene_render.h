@@ -263,6 +263,8 @@ public:
 	RID environment_get_color_correction(RID p_env) const;
 
 	virtual Ref<Image> environment_bake_panorama(RID p_env, bool p_bake_irradiance, const Size2i &p_size) = 0;
+	// Concept Engine: RenderingServer.viewport_sdfgi_sample (renderers without SDFGI return nothing).
+	virtual PackedFloat32Array sdfgi_sample(const Ref<RenderSceneBuffers> &p_render_buffers, const Vector3 &p_origin, const PackedFloat32Array &p_points, int p_mode, int p_min_cascade) { return PackedFloat32Array(); }
 
 	virtual void positional_soft_shadow_filter_set_quality(RSE::ShadowQuality p_quality) = 0;
 	virtual void directional_soft_shadow_filter_set_quality(RSE::ShadowQuality p_quality) = 0;

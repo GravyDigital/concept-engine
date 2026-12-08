@@ -1915,6 +1915,9 @@ public:
 public:
 	Error initialize(RenderingContextDriver *p_context, DisplayServerEnums::WindowID p_main_window = DisplayServerEnums::INVALID_WINDOW_ID);
 	void finalize();
+	// Waits for every frame, then shuts down vendor SDKs that hook the swapchain (Streamline, FidelityFX).
+	// Called by the RenderingServer while every swapchain still exists; finalize() repeats it as a fallback.
+	void shutdown_external_sdks();
 
 	void _set_max_fps(int p_max_fps);
 

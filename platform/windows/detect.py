@@ -559,15 +559,16 @@ def configure_msvc(env: "SConsEnvironment"):
             env.AppendUnique(CCFLAGS=["-fprofile-instr-generate"])
             env.AppendUnique(LINKFLAGS=["-fprofile-instr-generate"])
         else:
+            # /GENPROFILE works with the /LTCG link below (the older /LTCG:PGINSTRUMENT clashed with it).
             env.AppendUnique(CCFLAGS=["/GL"])
-            env.AppendUnique(LINKFLAGS=["/LTCG:PGINSTRUMENT"])
+            env.AppendUnique(LINKFLAGS=["/LTCG", "/GENPROFILE"])
     elif env["pgo"] == "use":
         if env["use_llvm"]:
             env.AppendUnique(CCFLAGS=["-fprofile-instr-use=default.profdata"])
             env.AppendUnique(LINKFLAGS=["-fprofile-instr-use=default.profdata"])
         else:
             env.AppendUnique(CCFLAGS=["/GL"])
-            env.AppendUnique(LINKFLAGS=["/LTCG:PGOPTIMIZE"])
+            env.AppendUnique(LINKFLAGS=["/LTCG", "/USEPROFILE"])
 
     if env["lto"] == "auto":  # No LTO by default for MSVC, doesn't help.
         env["lto"] = "none"

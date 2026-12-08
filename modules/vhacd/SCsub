@@ -5,6 +5,13 @@ Import("env")
 Import("env_modules")
 
 env_vhacd = env_modules.Clone()
+# MSVC crashes (C1001 in vhacdVector.inl) compiling V-HACD with /arch:AVX2, so it stays on the stock
+# SSE4.2 baseline, outside LTO, when the engine is built with x86_64_avx2. Import-time only.
+if env.get("x86_64_avx2", False) and env.msvc and not env.get("use_llvm", False):
+    for flag in ["/arch:AVX2", "/GL"]:
+        while flag in env_vhacd["CCFLAGS"]:
+            env_vhacd["CCFLAGS"].remove(flag)
+    env_vhacd.Append(CCFLAGS=["/d2archSSE42"])
 
 # Thirdparty source files
 

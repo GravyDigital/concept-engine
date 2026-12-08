@@ -189,6 +189,13 @@ opts.Add(
     )
 )
 opts.Add(BoolVariable("use_mimalloc", "Use Microsoft mimalloc allocator for core Memory static allocations", False))
+opts.Add(
+    BoolVariable(
+        "x86_64_avx2",
+        "Compile x86_64 builds for AVX2/FMA/BMI2 CPUs (Intel Haswell / AMD Zen and newer). The executable shows a message and exits on older CPUs.",
+        False,
+    )
+)
 opts.Add(BoolVariable("production", "Set defaults to build Godot for use in production", False))
 opts.Add(BoolVariable("threads", "Enable threading support", True))
 
@@ -806,7 +813,17 @@ if env["arch"] == "x86_64":
     # On 64-bit x86, enable SSE 4.2 and prior instruction sets (SSE3/SSSE3/SSE4/SSE4.1) to improve performance.
     # This is supported on most CPUs released after 2009-2011 (Intel Nehalem, AMD Bulldozer).
     # AVX and AVX2 aren't enabled because they aren't available on more recent low-end Intel CPUs.
-    if env.msvc and not methods.using_clang(env):
+    if env["x86_64_avx2"]:
+        # Opt-in AVX2 baseline. Float results are unchanged: MSVC keeps /fp:strict (no FMA contraction),
+        # and GCC/Clang get -ffp-contract=off. platform/windows/cpu_feature_validation.c refuses to start on
+        # CPUs without these instruction sets.
+        if env.msvc and not methods.using_clang(env):
+            env.Append(CCFLAGS=["/arch:AVX2"])
+        else:
+            env.Append(
+                CCFLAGS=["-mavx2", "-mfma", "-mbmi", "-mbmi2", "-mf16c", "-mlzcnt", "-mmovbe", "-mpopcnt", "-ffp-contract=off"]
+            )
+    elif env.msvc and not methods.using_clang(env):
         # https://stackoverflow.com/questions/64053597/how-do-i-enable-sse4-1-and-sse3-but-not-avx-in-msvc/69328426
         env.Append(CCFLAGS=["/d2archSSE42"])
     else:

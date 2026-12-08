@@ -1824,16 +1824,8 @@ void GI::SDFGI::debug_probes(RID p_framebuffer, const uint32_t p_view_count, con
 	RD::get_singleton()->draw_list_end();
 }
 
-void GI::SDFGI::pre_process_gi(const Transform3D &p_transform, RenderDataRD *p_render_data) {
-	if (p_render_data->sdfgi_update_data == nullptr) {
-		return;
-	}
-
-	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
-	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
-	/* Update general SDFGI Buffer */
-
-	SDFGIData sdfgi_data;
+// The general SDFGI buffer for a camera at p_cam_origin (its cascade positions are relative to it).
+void GI::SDFGI::fill_data(SDFGIData &sdfgi_data, const Vector3 &p_cam_origin, RID p_camera_attributes) const {
 
 	sdfgi_data.grid_size[0] = cascade_size;
 	sdfgi_data.grid_size[1] = cascade_size;
@@ -1883,7 +1875,7 @@ void GI::SDFGI::pre_process_gi(const Transform3D &p_transform, RenderDataRD *p_r
 	for (uint32_t i = 0; i < sdfgi_data.max_cascades; i++) {
 		SDFGIData::ProbeCascadeData &c = sdfgi_data.cascades[i];
 		Vector3 pos = Vector3((Vector3i(1, 1, 1) * -int32_t(cascade_size >> 1) + cascades[i].position)) * cascades[i].cell_size;
-		Vector3 cam_origin = p_transform.origin;
+		Vector3 cam_origin = p_cam_origin;
 		cam_origin.y *= y_mult;
 		pos -= cam_origin; //make pos local to camera, to reduce numerical error
 		c.position[0] = pos.x;
@@ -1898,11 +1890,141 @@ void GI::SDFGI::pre_process_gi(const Transform3D &p_transform, RenderDataRD *p_r
 
 		c.to_cell = 1.0 / cascades[i].cell_size;
 		c.exposure_normalization = 1.0;
-		if (p_render_data->camera_attributes.is_valid()) {
-			float exposure_normalization = RSG::camera_attributes->camera_attributes_get_exposure_normalization_factor(p_render_data->camera_attributes);
+		if (p_camera_attributes.is_valid()) {
+			float exposure_normalization = RSG::camera_attributes->camera_attributes_get_exposure_normalization_factor(p_camera_attributes);
 			c.exposure_normalization = exposure_normalization / cascades[i].baked_exposure_normalization;
 		}
 	}
+
+}
+
+// Concept Engine: the diffuse light SDFGI gives each point, as the live renderer reads it (sdfgi_sample.glsl).
+// p_points: per point its world position then its world normal (6 floats). Returns 16 floats a point:
+// (c0.rgb, found), (cx.rgb, 0), (cy.rgb, 0), (cz.rgb, 0), the irradiance's linear fit E(d) = c0 + c . d.
+// For bake tools: compiles its shader on first use and stalls on the read-back.
+PackedFloat32Array GI::SDFGI::sample_points(const Vector3 &p_origin, const PackedFloat32Array &p_points, int p_mode, int p_min_cascade) {
+	PackedFloat32Array ret;
+	ERR_FAIL_COND_V_MSG(p_points.size() == 0 || p_points.size() % 6 != 0, ret, "viewport_sdfgi_sample: points must be 6 floats each (position, normal).");
+	const uint32_t count = p_points.size() / 6;
+
+	if (gi->sdfgi_shader.sample_shader.is_null()) {
+		Vector<String> modes;
+		modes.push_back("");
+		gi->sdfgi_shader.sample.initialize(modes, "\n#define OCT_SIZE " + itos(SDFGI::LIGHTPROBE_OCT_SIZE) + "\n");
+		gi->sdfgi_shader.sample_shader = gi->sdfgi_shader.sample.version_create();
+		gi->sdfgi_shader.sample_shader_version = gi->sdfgi_shader.sample.version_get_shader(gi->sdfgi_shader.sample_shader, 0);
+		gi->sdfgi_shader.sample_pipeline.create_compute_pipeline(gi->sdfgi_shader.sample_shader_version);
+	}
+
+	SDFGIData data = {};
+	fill_data(data, p_origin, RID());
+
+	RD *rd = RD::get_singleton();
+	RID ubo = rd->uniform_buffer_create(sizeof(SDFGIData), Span<uint8_t>((const uint8_t *)&data, sizeof(SDFGIData)));
+
+	Vector<uint8_t> in_bytes;
+	in_bytes.resize(count * 32);
+	{
+		float *w = (float *)in_bytes.ptrw();
+		const float *r = p_points.ptr();
+		for (uint32_t i = 0; i < count; i++) {
+			w[i * 8 + 0] = r[i * 6 + 0];
+			w[i * 8 + 1] = r[i * 6 + 1];
+			w[i * 8 + 2] = r[i * 6 + 2];
+			w[i * 8 + 3] = 1.0;
+			w[i * 8 + 4] = r[i * 6 + 3];
+			w[i * 8 + 5] = r[i * 6 + 4];
+			w[i * 8 + 6] = r[i * 6 + 5];
+			w[i * 8 + 7] = 0.0;
+		}
+	}
+	RID in_buffer = rd->storage_buffer_create(in_bytes.size(), Span<uint8_t>(in_bytes.ptr(), in_bytes.size()));
+	RID out_buffer = rd->storage_buffer_create(count * 64);
+
+	Vector<RD::Uniform> uniforms;
+	{
+		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		u.binding = 1;
+		u.append_id(lightprobe_texture);
+		uniforms.push_back(u);
+	}
+	{
+		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		u.binding = 2;
+		u.append_id(occlusion_texture);
+		uniforms.push_back(u);
+	}
+	{
+		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_SAMPLER;
+		u.binding = 3;
+		u.append_id(RendererRD::MaterialStorage::get_singleton()->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED));
+		uniforms.push_back(u);
+	}
+	{
+		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
+		u.binding = 4;
+		u.append_id(ubo);
+		uniforms.push_back(u);
+	}
+	{
+		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.binding = 5;
+		u.append_id(in_buffer);
+		uniforms.push_back(u);
+	}
+	{
+		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.binding = 6;
+		u.append_id(out_buffer);
+		uniforms.push_back(u);
+	}
+	RID uniform_set = rd->uniform_set_create(uniforms, gi->sdfgi_shader.sample_shader_version, 0);
+
+	SDFGIShader::SamplePushConstant pc = {};
+	pc.origin[0] = p_origin.x;
+	pc.origin[1] = p_origin.y;
+	pc.origin[2] = p_origin.z;
+	pc.count = count;
+	pc.mode = uint32_t(p_mode);
+	pc.min_cascade = p_min_cascade;
+
+	RD::ComputeListID compute_list = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(compute_list, gi->sdfgi_shader.sample_pipeline.get_rid());
+	rd->compute_list_bind_uniform_set(compute_list, uniform_set, 0);
+	rd->compute_list_set_push_constant(compute_list, &pc, sizeof(SDFGIShader::SamplePushConstant));
+	rd->compute_list_dispatch_threads(compute_list, count, 1, 1);
+	rd->compute_list_end();
+
+	Vector<uint8_t> out_bytes = rd->buffer_get_data(out_buffer);
+	ret.resize(count * 16);
+	if (out_bytes.size() == int64_t(count * 64)) {
+		memcpy(ret.ptrw(), out_bytes.ptr(), count * 64);
+	}
+
+	rd->free_rid(uniform_set);
+	rd->free_rid(out_buffer);
+	rd->free_rid(in_buffer);
+	rd->free_rid(ubo);
+	return ret;
+}
+
+void GI::SDFGI::pre_process_gi(const Transform3D &p_transform, RenderDataRD *p_render_data) {
+	if (p_render_data->sdfgi_update_data == nullptr) {
+		return;
+	}
+
+	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
+	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
+	/* Update general SDFGI Buffer */
+
+	SDFGIData sdfgi_data;
+	fill_data(sdfgi_data, p_transform.origin, p_render_data->camera_attributes);
 
 	RD::get_singleton()->buffer_update(gi->sdfgi_ubo, 0, sizeof(SDFGIData), &sdfgi_data);
 
@@ -3527,6 +3649,10 @@ GI::~GI() {
 	}
 
 	sdfgi_shader.debug_pipeline.free();
+	sdfgi_shader.sample_pipeline.free();
+	if (sdfgi_shader.sample_shader.is_valid()) {
+		sdfgi_shader.sample.version_free(sdfgi_shader.sample_shader);
+	}
 
 	for (int i = 0; i < SDFGIShader::DIRECT_LIGHT_MODE_MAX; i++) {
 		sdfgi_shader.direct_light_pipeline[i].free();

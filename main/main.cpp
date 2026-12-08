@@ -34,11 +34,6 @@
 #include "modules/streamline/streamline_manager.h"
 #endif
 
-#ifdef AGENT_BRIDGE_ENABLED
-#include "modules/agent_bridge/agent_bridge.h"
-static bool validate_only_mode = false;
-#endif
-
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/core_globals.h"
@@ -71,6 +66,7 @@ static bool validate_only_mode = false;
 #include "drivers/register_driver_types.h"
 #include "main/app_icon.gen.h"
 #include "main/main_timer_sync.h"
+#include "main/concept_tools.h"
 #include "main/performance.h"
 #include "main/splash.gen.h"
 #include "scene/main/scene_tree.h"
@@ -526,6 +522,10 @@ void Main::print_help(const char *p_binary) {
 #endif // MODULE_GDSCRIPT_ENABLED && !GDSCRIPT_NO_LSP
 #endif
 	print_help_option("--quit", "Quit after the first iteration.\n");
+	print_help_option("--log-json <file>", "[Concept] Write every error and warning to <file> as one JSON object per line.\n", CLI_OPTION_AVAILABILITY_TEMPLATE_DEBUG);
+	print_help_option("--profile-gdscript <file>", "[Concept] Profile script functions (self/total time, calls); written to <file> as CSV on exit.\n", CLI_OPTION_AVAILABILITY_TEMPLATE_DEBUG);
+	print_help_option("--inspect <port>", "[Concept] Read-only JSON view of the running game on http://127.0.0.1:<port>/ (/perf /tree /node /gpu /errors /screenshot).\n", CLI_OPTION_AVAILABILITY_TEMPLATE_DEBUG);
+	print_help_option("--check-scripts", "[Concept] Type-check every .gd in the project; errors as path:line:col; exit 1 on any (--check-scripts-warnings: warnings too).\n", CLI_OPTION_AVAILABILITY_TEMPLATE_DEBUG);
 	print_help_option("--quit-after <int>", "Quit after the given number of iterations. Set to 0 to disable.\n");
 	print_help_option("-l, --language <locale>", "Use a specific locale (<locale> being a two-letter code).\n");
 #if defined(OVERRIDE_PATH_ENABLED)
@@ -1771,23 +1771,6 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 				OS::get_singleton()->print("Missing number of iterations, aborting.\n");
 				goto error;
 			}
-#ifdef AGENT_BRIDGE_ENABLED
-		} else if (arg == "--structured-logs") {
-			OS::get_singleton()->add_logger(memnew(StructuredJSONLogger));
-		} else if (arg == "--validate-only") {
-			validate_only_mode = true;
-			display_driver = "headless";
-			audio_driver = "Dummy";
-		} else if (arg == "--agent-bridge") {
-			AgentBridgeServer::set_cli_enabled(true);
-		} else if (arg == "--agent-port") {
-			if (N) {
-				AgentBridgeServer::set_cli_port(N->get().to_int());
-				N = N->next();
-			}
-		} else if (arg.begins_with("--agent-port=")) {
-			AgentBridgeServer::set_cli_port(arg.substr(13).to_int());
-#endif
 		} else if (arg.ends_with("project.godot")) {
 #if defined(OVERRIDE_PATH_ENABLED)
 			String path;
@@ -1957,6 +1940,20 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 				N = N->next();
 			} else {
 				OS::get_singleton()->print("Missing fixed-fps argument, aborting.\n");
+				goto error;
+			}
+		} else if (arg == "--log-json" || arg == "--profile-gdscript" || arg == "--inspect") { // Concept Engine tools (concept_tools.h).
+			if (N) {
+				if (arg == "--log-json") {
+					ConceptTools::set_log_json(N->get());
+				} else if (arg == "--profile-gdscript") {
+					ConceptTools::set_profile_path(N->get());
+				} else {
+					ConceptTools::set_inspect_port(N->get().to_int());
+				}
+				N = N->next();
+			} else {
+				OS::get_singleton()->print("Missing argument for %s, aborting.\n", arg.utf8().get_data());
 				goto error;
 			}
 		} else if (arg == "--write-movie") {
@@ -2344,17 +2341,6 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 	GLOBAL_DEF("debug/file_logging/enable_file_logging.pc", true);
 	GLOBAL_DEF("debug/file_logging/log_path", "user://logs/godot.log");
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "debug/file_logging/max_log_files", PROPERTY_HINT_RANGE, "0,20,1,or_greater"), 5);
-	GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "debug/file_logging/max_error_log_files", PROPERTY_HINT_RANGE, "1,50,1,or_greater"), 10);
-	GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "debug/file_logging/error_log_retention_days", PROPERTY_HINT_RANGE, "1,90,1,or_greater"), 7);
-
-	// Always attach Concept Engine's auto-cleaning error logger (lazy creation: 0 files on clean runs;
-	// auto-prunes by age, max count, and clears stale logs when a session completes with 0 errors).
-	if (FileAccess::get_create_func(FileAccess::ACCESS_USERDATA) && !project_manager) {
-		const String err_log_dir = String(GLOBAL_GET("debug/file_logging/log_path")).get_base_dir();
-		const int max_err_files = int(GLOBAL_GET("debug/file_logging/max_error_log_files"));
-		const int err_retention_days = int(GLOBAL_GET("debug/file_logging/error_log_retention_days"));
-		OS::get_singleton()->add_logger(memnew(ConceptErrorLogger(err_log_dir, max_err_files, err_retention_days)));
-	}
 
 	// If `--log-file` is used to override the log path, allow creating logs for the project manager or editor
 	// and even if file logging is disabled in the Project Settings.
@@ -2376,6 +2362,7 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		}
 		OS::get_singleton()->add_logger(memnew(RotatedFileLogger(base_path, max_files)));
 	}
+	ConceptTools::install_logger();
 
 	if (main_args.is_empty() && String(GLOBAL_GET("application/run/main_scene")) == "") {
 #ifdef TOOLS_ENABLED
@@ -4096,23 +4083,13 @@ int Main::start() {
 
 	ERR_FAIL_COND_V(!_start_success, EXIT_FAILURE);
 
-#ifdef AGENT_BRIDGE_ENABLED
-	if (validate_only_mode) {
-		int vcode = AgentBridgeValidator::run_validate_only();
-		OS::get_singleton()->set_exit_code(vcode);
-		return EXIT_SUCCESS;
-	}
-#endif
-
 	bool has_icon = false;
+	int concept_check_scripts = 0; // 1: --check-scripts, 2: --check-scripts-warnings
 	String positional_arg;
 	String game_path;
 	String script;
 	String main_loop_type;
 	bool check_only = false;
-#ifdef AGENT_BRIDGE_ENABLED
-	bool validate_only = false;
-#endif
 
 #ifdef TOOLS_ENABLED
 	String doc_tool_path;
@@ -4143,10 +4120,10 @@ int Main::start() {
 		// Designed to override and pass arguments to the unit test handler.
 		if (E->get() == "--check-only") {
 			check_only = true;
-#ifdef AGENT_BRIDGE_ENABLED
-		} else if (E->get() == "--validate-only") {
-			validate_only = true;
-#endif
+		} else if (E->get() == "--check-scripts") {
+			concept_check_scripts = 1;
+		} else if (E->get() == "--check-scripts-warnings") {
+			concept_check_scripts = 2;
 #ifdef TOOLS_ENABLED
 		} else if (E->get() == "--no-docbase") {
 			gen_flags.set_flag(DocTools::GENERATE_FLAG_SKIP_BASIC_TYPES);
@@ -4272,6 +4249,11 @@ int Main::start() {
 	uint64_t minimum_time_msec = GLOBAL_DEF(PropertyInfo(Variant::INT, "application/boot_splash/minimum_display_time", PROPERTY_HINT_RANGE, "0,100,1,or_greater,suffix:ms"), 0);
 	if (Engine::get_singleton()->is_editor_hint()) {
 		minimum_time_msec = 0;
+	}
+
+	if (concept_check_scripts) {
+		OS::get_singleton()->set_exit_code(ConceptTools::check_scripts(concept_check_scripts == 2));
+		return EXIT_SUCCESS; // Main::start's EXIT_SUCCESS means "go on"; with no main loop set, the run ends with the code above.
 	}
 
 #ifdef TOOLS_ENABLED
@@ -4527,6 +4509,7 @@ int Main::start() {
 	}
 
 	OS::get_singleton()->set_main_loop(main_loop);
+	ConceptTools::on_start();
 
 	SceneTree *sml = Object::cast_to<SceneTree>(main_loop);
 	if (sml) {
@@ -5022,40 +5005,12 @@ bool Main::iteration() {
 	iterating++;
 
 #ifdef STREAMLINE_ENABLED
-	if (ProjectSettings::get_singleton()) {
-		StreamlineManager *sl_mgr = StreamlineManager::get_singleton();
-		if (sl_mgr != nullptr && sl_mgr->is_available()) {
-			// Advance the shared per-frame Streamline FrameToken once per frame so Reflex, DLSS SR, and DLSS-G stay synchronized.
-			sl_mgr->begin_frame();
-			static int last_ps_dlss_g_mode = -1;
-			if (ProjectSettings::get_singleton()->has_setting("rendering/anti_aliasing/dlss_frame_generation")) {
-				int dlss_g_mode = int(ProjectSettings::get_singleton()->get_setting("rendering/anti_aliasing/dlss_frame_generation"));
-				if (dlss_g_mode != last_ps_dlss_g_mode) {
-					last_ps_dlss_g_mode = dlss_g_mode;
-					if (sl_mgr->get_dlss_g_mode() != dlss_g_mode) {
-						sl_mgr->apply_dlss_g_mode(dlss_g_mode);
-					}
-				}
-			}
-			static int last_ps_reflex_mode = -1;
-			if (ProjectSettings::get_singleton()->has_setting("rendering/anti_aliasing/reflex_mode")) {
-				int reflex_mode = int(ProjectSettings::get_singleton()->get_setting("rendering/anti_aliasing/reflex_mode"));
-				if (reflex_mode != last_ps_reflex_mode) {
-					last_ps_reflex_mode = reflex_mode;
-					// Keep Reflex at least Enabled when DLSS-G is active.
-					int effective_reflex = (sl_mgr->get_dlss_g_mode() > 0 && reflex_mode == 0) ? 1 : reflex_mode;
-					if (sl_mgr->get_reflex_mode() != effective_reflex) {
-						sl_mgr->apply_reflex_mode(effective_reflex);
-					}
-				}
-				if (sl_mgr->get_reflex_mode() > 0) {
-					sl_mgr->reflex_sleep();
-					sl_mgr->set_reflex_marker(StreamlineManager::MARKER_SIMULATION_START);
-				}
-			}
-		}
+	// New Streamline frame: Reflex sleep (when on) and SIMULATION_START. Nothing happens without a supported GPU.
+	if (StreamlineManager::get_singleton() != nullptr) {
+		StreamlineManager::get_singleton()->begin_frame();
 	}
 #endif
+	ConceptTools::iteration();
 
 	const uint64_t ticks = OS::get_singleton()->get_ticks_usec();
 	Engine::get_singleton()->_frame_ticks = ticks;
@@ -5397,6 +5352,7 @@ void Main::cleanup(bool p_force) {
 	// Flush before uninitializing the scene, but delete the MessageQueue as late as possible.
 	message_queue->flush();
 
+	ConceptTools::on_cleanup();
 	OS::get_singleton()->delete_main_loop();
 
 	OS::get_singleton()->_cmdline.clear();

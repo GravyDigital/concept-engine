@@ -48,8 +48,6 @@ VRS::VRS() {
 		vrs_modes.push_back("\n#define USE_MULTIVIEW\n"); // VRS_MULTIVIEW
 		vrs_modes.push_back("\n#define SPLIT_RG\n"); // VRS_RG
 		vrs_modes.push_back("\n#define SPLIT_RG\n#define USE_MULTIVIEW\n"); // VRS_RG_MULTIVIEW
-		vrs_modes.push_back("\n#define DYNAMIC_VRS\n"); // VRS_DYNAMIC
-		vrs_modes.push_back("\n#define DYNAMIC_VRS\n#define SPLIT_RG\n"); // VRS_DYNAMIC_RG
 
 		vrs_shader.shader.initialize(vrs_modes);
 
@@ -157,35 +155,4 @@ void VRS::update_vrs_texture(RID p_vrs_fb, RID p_render_target) {
 
 		RD::get_singleton()->draw_command_end_label();
 	}
-}
-
-void VRS::update_dynamic_vrs_texture(RID p_vrs_fb, RID p_color_texture) {
-	if (p_vrs_fb.is_null() || p_color_texture.is_null()) {
-		return;
-	}
-	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
-	ERR_FAIL_NULL(uniform_set_cache);
-	MaterialStorage *material_storage = MaterialStorage::get_singleton();
-	ERR_FAIL_NULL(material_storage);
-
-	RID sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
-	RD::Uniform u_source_rd_texture(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ sampler, p_color_texture }));
-
-	bool uses_rg_format = RD::get_singleton()->vrs_get_format() == RD::DATA_FORMAT_R8G8_UNORM;
-	int mode = uses_rg_format ? VRS_DYNAMIC_RG : VRS_DYNAMIC;
-
-	RID shader = vrs_shader.shader.version_get_shader(vrs_shader.shader_version, mode);
-	ERR_FAIL_COND(shader.is_null());
-
-	VRSPushConstant push_constant = {};
-	push_constant.max_texel_factor = 1.0f;
-
-	RD::get_singleton()->draw_command_begin_label("Dynamic VRS");
-	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_vrs_fb, RD::DRAW_IGNORE_ALL);
-	RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, vrs_shader.pipelines[mode].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(p_vrs_fb)));
-	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 0, u_source_rd_texture), 0);
-	RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, sizeof(VRSPushConstant));
-	RD::get_singleton()->draw_list_draw(draw_list, false, 1u, 3u);
-	RD::get_singleton()->draw_list_end();
-	RD::get_singleton()->draw_command_end_label();
 }

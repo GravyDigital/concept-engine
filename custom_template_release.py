@@ -4,7 +4,7 @@ platform = "windows"
 arch = "x86_64"
 target = "template_release"
 debug_symbols = "no"
-disable_path_overrides = "no"
+disable_path_overrides = "yes"  # As the official template: --path, --script and override.cfg are refused (players cannot run their own scripts)
 d3d12 = "no"
 opengl3 = "no"  # Vulkan-only 3D release template
 accesskit = "no"
@@ -21,5 +21,6 @@ module_openxr_enabled = "no"
 
 # Part B: Core performance + LTO/PGO release build support
 use_mimalloc = "yes"
+x86_64_avx2 = "yes"  # AVX2 baseline; the exe refuses to start (with a message) on pre-Haswell / pre-Zen CPUs
 lto = "full"  # Use lto="thin" when building with use_llvm="yes"
 pgo = "none"  # "generate" -> run Saltstep benchmark -> "use"

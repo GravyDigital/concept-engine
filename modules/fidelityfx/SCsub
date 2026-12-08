@@ -6,7 +6,4 @@ Import("env_modules")
 
 env_ffx = env_modules.Clone()
 env_ffx.Prepend(CPPPATH=["#thirdparty/fidelityfx/include", "#thirdparty/vulkan/include"])
-env_ffx.Append(CPPDEFINES=["FIDELITYFX_ENABLED"])
-env.Append(CPPDEFINES=["FIDELITYFX_ENABLED"])
-
 env_ffx.add_source_files(env.modules_sources, "*.cpp")

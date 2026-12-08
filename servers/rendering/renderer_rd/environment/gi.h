@@ -42,6 +42,7 @@
 #include "servers/rendering/renderer_rd/shaders/environment/sdfgi_direct_light.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/environment/sdfgi_integrate.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/environment/sdfgi_preprocess.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/environment/sdfgi_sample.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/environment/voxel_gi.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/environment/voxel_gi_debug.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_buffer_custom_data_rd.h"
@@ -315,6 +316,20 @@ private:
 		RID debug_shader_version;
 		PipelineDeferredRD debug_pipeline;
 
+		// Concept Engine: RenderingServer.viewport_sdfgi_sample (sdfgi_sample.glsl).
+		struct SamplePushConstant {
+			float origin[3];
+			uint32_t count;
+			uint32_t mode;
+			int32_t min_cascade;
+			uint32_t pad[2];
+		};
+
+		SdfgiSampleShaderRD sample;
+		RID sample_shader;
+		RID sample_shader_version;
+		PipelineDeferredRD sample_pipeline;
+
 		enum ProbeDebugMode {
 			PROBE_DEBUG_PROBES,
 			PROBE_DEBUG_PROBES_MULTIVIEW,
@@ -553,6 +568,8 @@ public:
 
 	/* SDFGI */
 
+	struct SDFGIData;
+
 	class SDFGI : public RenderBufferCustomDataRD {
 		GDCLASS(SDFGI, RenderBufferCustomDataRD)
 
@@ -696,6 +713,10 @@ public:
 		void store_probes();
 		int get_pending_region_data(int p_region, Vector3i &r_local_offset, Vector3i &r_local_size, AABB &r_bounds) const;
 		void update_cascades();
+
+		void fill_data(SDFGIData &r_data, const Vector3 &p_cam_origin, RID p_camera_attributes) const;
+		// Concept Engine: the live diffuse GI at points (sdfgi_sample.glsl; RenderingServer.viewport_sdfgi_sample).
+		PackedFloat32Array sample_points(const Vector3 &p_origin, const PackedFloat32Array &p_points, int p_mode, int p_min_cascade);
 
 		void debug_draw(uint32_t p_view_count, const Projection *p_projections, const Transform3D &p_transform, int p_width, int p_height, RID p_render_target, RID p_texture, const Vector<RID> &p_texture_views);
 		void debug_probes(RID p_framebuffer, const uint32_t p_view_count, const Projection *p_camera_with_transforms);

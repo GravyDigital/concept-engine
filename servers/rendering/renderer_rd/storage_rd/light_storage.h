@@ -446,7 +446,6 @@ private:
 	struct DirectionalShadow {
 		RID depth;
 		RID fb; //when renderign direct
-		RID static_cache_depth; // Opt-in cached static-only directional shadow atlas
 
 		int light_count = 0;
 		int size = 0;
@@ -1180,14 +1179,9 @@ public:
 
 	Rect2i get_directional_shadow_rect();
 	void update_directional_shadow_atlas();
-	void directional_shadow_ensure_static_cache();
 
 	_FORCE_INLINE_ RID directional_shadow_get_texture() {
 		return directional_shadow.depth;
-	}
-
-	_FORCE_INLINE_ RID directional_shadow_get_static_cache_texture() {
-		return directional_shadow.static_cache_depth;
 	}
 
 	_FORCE_INLINE_ int directional_shadow_get_size() {

@@ -4230,6 +4230,18 @@
 				Detaches a viewport from a canvas.
 			</description>
 		</method>
+		<method name="viewport_sdfgi_sample">
+			<return type="PackedFloat32Array" />
+			<param index="0" name="viewport" type="RID" />
+			<param index="1" name="origin" type="Vector3" />
+			<param index="2" name="points" type="PackedFloat32Array" />
+			<param index="3" name="mode" type="int" default="0" />
+			<param index="4" name="min_cascade" type="int" default="-1" />
+			<description>
+				Concept Engine: reads the diffuse light the [param viewport]'s SDFGI gives each point, the way the live renderer reads it, for bake tools that record it (for example into a lightmap). [param points] holds 6 floats per point: its world position, then its world normal. [param origin] is the position of the camera the viewport last drew from (SDFGI's cascades are laid out around it). Returns 16 floats per point: [code](c0.r, c0.g, c0.b, found), (cx.rgb, 0), (cy.rgb, 0), (cz.rgb, 0)[/code], a linear fit of the irradiance over directions, [code]E(d) = c0 + c · d[/code]. [code]found[/code] is [code]0.0[/code] when no cascade holds the point. [param mode] [code]0[/code] fits over the hemisphere around the normal (a surface); [code]1[/code] over the six axes (a probe in free space; the normal is ignored). [param min_cascade] [code]-1[/code] picks and blends cascades as the renderer does for that camera; [code]0[/code] or more uses the first cascade from that one that holds the point, unblended.
+				Draw at least one frame with SDFGI on first. This stalls until the GPU is done, so it's for tools, not gameplay. Forward+ only; other renderers return an empty array.
+			</description>
+		</method>
 		<method name="viewport_set_active">
 			<return type="void" />
 			<param index="0" name="viewport" type="RID" />

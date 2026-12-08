@@ -3,11 +3,4 @@ from misc.utility.scons_hints import *
 
 Import("env")
 
-env_math = env.Clone()
-if env["arch"] == "x86_64":
-    if env.msvc:
-        env_math.Append(CCFLAGS=["/arch:AVX2"])
-    else:
-        env_math.Append(CCFLAGS=["-mavx2", "-mfma"])
-
-env_math.add_source_files(env.core_sources, "*.cpp")
+env.add_source_files(env.core_sources, "*.cpp")

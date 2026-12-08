@@ -89,6 +89,9 @@ class RenderingServerDefault : public RenderingServer {
 	void _thread_loop();
 
 	void _draw(bool p_swap_buffers, double frame_step);
+#ifdef STREAMLINE_ENABLED
+	void _draw_streamline(bool p_swap_buffers, double frame_step, void *p_frame_token);
+#endif
 	void _run_post_draw_steps();
 	void _init();
 	void _finish();
@@ -808,6 +811,7 @@ public:
 	FUNC2(viewport_set_mesh_lod_threshold, RID, float)
 
 	FUNC3R(int, viewport_get_render_info, RID, RSE::ViewportRenderInfoType, RSE::ViewportRenderInfo)
+	FUNC5R(PackedFloat32Array, viewport_sdfgi_sample, RID, const Vector3 &, const PackedFloat32Array &, int, int)
 	FUNC2(viewport_set_debug_draw, RID, RSE::ViewportDebugDraw)
 
 	FUNC2(viewport_set_measure_render_time, RID, bool)

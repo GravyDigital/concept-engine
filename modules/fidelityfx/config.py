@@ -1,6 +1,6 @@
 def can_build(env, platform):
-    return platform == "windows" and env["arch"] == "x86_64"
+    return platform == "windows" and env["arch"] == "x86_64" and env.get("vulkan", False)
 
 
 def configure(env):
-    pass
+    env.Append(CPPDEFINES=["FIDELITYFX_ENABLED"])

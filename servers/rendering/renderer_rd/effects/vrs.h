@@ -42,8 +42,6 @@ private:
 		VRS_MULTIVIEW,
 		VRS_RG,
 		VRS_RG_MULTIVIEW,
-		VRS_DYNAMIC,
-		VRS_DYNAMIC_RG,
 		VRS_MAX,
 	};
 
@@ -69,7 +67,6 @@ public:
 
 	Size2i get_vrs_texture_size(const Size2i p_base_size) const;
 	void update_vrs_texture(RID p_vrs_fb, RID p_render_target);
-	void update_dynamic_vrs_texture(RID p_vrs_fb, RID p_color_texture);
 };
 
 } // namespace RendererRD

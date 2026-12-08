@@ -1,172 +1,347 @@
-# Concept Engine (Custom Godot 4.8 RC 2) — Complete Architecture & Handoff
+# Concept Engine (custom Godot 4.8 RC 2): what differs from stock
 
-## Overview
-- **Engine Brand**: **Concept Engine** (custom Godot Engine 4.8 RC 2 build with fiery Godot app icon)
-- **Base Commit**: `5ba7e0ac415f3c73859c42241a0c4c174f7d29a1` (tag `stock-4.8-rc2`)
-- **Working Branch**: `custom/dlss-4.5`
-- **Private GitHub Repo**: `https://github.com/GravyDigital/concept-engine` (private)
-- **Workspace**: `D:\Projects\Custom Godot`
-- **Repository**: `D:\Projects\Custom Godot\godot-rc2-work`
-- **Target Platform**: Windows x86_64, Vulkan (`RendererRD`)
-- **Third-Party SDKs**:
-  - **NVIDIA Streamline SDK**: `2.14.16` (`thirdparty/streamline/include/`, runtime DLLs in `bin/`)
-  - **AMD FidelityFX SDK**: `v2.4.0` — **FSR 4.1.2 / FSR 3.1.4 Upscaling + FSR 4.0.2 Frame Generation** (`thirdparty/fidelityfx/include/`, signed Vulkan DLLs in `bin/`: `amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_upscaler_vk.dll`, `amd_fidelityfx_framegeneration_vk.dll`)
-  - **Microsoft mimalloc**: `3.7.2` (`thirdparty/mimalloc/`)
-- **Test Hardware**: NVIDIA GeForce RTX 5080 (Driver `621.24`), 16 logical cores, Visual Studio 2022 Community
+- **Base:** Godot 4.8 RC 2, `5ba7e0ac415f3c73859c42241a0c4c174f7d29a1` (tag `stock-4.8-rc2`).
+- **Branches:** `custom/dlss-4.5` is Gemini's original work. `custom/review-fixes` is the cleaned-up version
+  described here (review of 2026-12-08).
+- **Repository:** `D:\Projects\Custom Godot\godot-rc2-work`. Stock binaries for A/B tests: `D:\Projects\Custom Godot\bin-stock`.
+- **Test project:** `D:\Projects\ConceptTest`.
+- **Target:** Windows x86_64, Vulkan, Forward+.
 
-## Project Rules & Compatibility Guarantees (`AGENTS.md`)
-- **Round-Trip Safe with Stock Godot 4.8**:
-  - Zero custom serialized properties added to built-in nodes (`Node3D`, `Camera3D`, `DirectionalLight3D`, `Viewport`, etc.).
-  - Zero custom C++ `Node` classes placed in `.tscn` trees (only `Object` singletons + editor-only plugin).
-  - Existing enum integer values are never shifted (`DLSS=6`, `DLAA=7` appended after `NEAREST=5`, before `MAX=8`).
-  - Default `ProjectSettings` are unchanged; all custom rendering and tooling features are **OFF by default**.
-  - All 3D UI, Menus, HUDs (`Control`, `CanvasItem`, `CanvasLayer`, `SubViewport`, `TextServer`) are 100% preserved.
-- **Read-Only Original Game**: `D:\Projects\dead-circuit` is never modified; all benchmarks run in `D:\Projects\Custom Godot\bench\dead-circuit-clean\`.
+The rule for everything below: a project that does not opt in renders exactly as it does on stock Godot 4.8.
+No stock default is changed. Every engine-level speed-up must hold without changing the picture.
 
 ---
 
-## Complete Diff vs. Stock Godot 4.8 RC 2
+## 1. Build
 
-### 1. Safe 3D-Only Build Trimming (Part A)
-- **Editor Profile (`custom.py`)**:
-  - Disabled pure 2D-game / XR modules: `module_navigation_2d_enabled="no"`, `module_tilemap_enabled="no"`, `module_gridmap_enabled="no"` (verified unused in `dead-circuit-clean`), `module_mobile_vr_enabled="no"`, `module_openxr_enabled="no"`.
-  - Preserved `Control`, `CanvasItem`, `CanvasLayer`, `SubViewport`, `TextServer`, 2D canvas rendering, and `opengl3="yes"` (for editor Compatibility fallback).
-- **Release Export Template Profile (`custom_template_release.py`)**:
-  - Vulkan-only (`d3d12="no"`, `opengl3="no"`) with `disable_physics_2d="yes"`, `disable_navigation_2d="yes"`, `module_godot_physics_2d_enabled="no"`, plus all 2D/XR modules above disabled.
-  - Supports `lto="full"` (MSVC) / `lto="thin"` (LLVM) and `pgo="generate"` / `pgo="use"`.
+| Option | Where | What it does |
+| --- | --- | --- |
+| `use_mimalloc=yes` | `SConstruct`, `platform/windows/detect.py`, `core/os/SCsub`, `core/os/memory.cpp` | `Memory::alloc_static` and friends use mimalloc 3.7.2 (`thirdparty/mimalloc`). |
+| `x86_64_avx2=yes` | `SConstruct`, `platform/windows/SCsub`, `platform/windows/cpu_feature_validation.c`, `core/os/SCsub` | Whole engine compiled with `/arch:AVX2` instead of the stock SSE4.2 baseline. MSVC keeps `/fp:strict`, so there is no FMA contraction and float results match stock. The entry shim checks AVX/AVX2/FMA/BMI1/BMI2/F16C/LZCNT/MOVBE plus OS YMM support, and shows a message and exits on older CPUs. The shim and mimalloc (which starts from a TLS callback, before the shim) are built without AVX2 and outside LTO. |
+| `lto=full` | stock option | Whole-program optimisation. |
+| `pgo=none\|generate\|use` | `SConstruct`, `platform/windows/detect.py` | MSVC `/GL` + `/LTCG /GENPROFILE` / `/LTCG /USEPROFILE`, or LLVM `-fprofile-instr-*`. The shipped release template is built with `pgo=use` (see "PGO" below): it is what makes it faster than the official template on the CPU. |
+| `/Ob3` on the GDScript VM | `modules/gdscript/SCsub` | Stronger inlining for `gdscript_vm.cpp` and `gdscript_function.cpp` (MSVC only). |
 
-### 2. Zero-Risk Core & Build Performance Upgrades (Part B)
-- **Microsoft `mimalloc v3.7.2`** (`thirdparty/mimalloc/`, `core/os/SCsub`, `core/os/memory.cpp`, `SConstruct`, `platform/windows/detect.py`):
-  - Controlled via SCons flag `use_mimalloc="yes"` (`CPPDEFINES=["USE_MIMALLOC"]`, links `bcrypt.lib` + `psapi.lib`).
-  - Routes `Memory::alloc_static`, `realloc_static`, `free_static`, `alloc_aligned_static`, `realloc_aligned_static`, `free_aligned_static` to `mi_malloc` / `mi_calloc` / `mi_realloc` / `mi_free`.
-- **AVX2 SIMD Math Fast-Paths** (`core/variant/SCsub`, `core/variant/variant_op.cpp`):
-  - Scoped `/arch:AVX2` (MSVC) / `-mavx2 -mfma` (GCC/LLVM) on `variant_op.cpp` only (avoiding upstream thirdparty AVX2 bugs).
-  - `#if defined(__AVX2__) && !defined(REAL_T_IS_DOUBLE)` specializations for `Vector3` (`+`, `-`, `*`), `Quaternion` (`+`, `-`, Hamilton `*`), `Transform3D * Transform3D`, and `Transform3D * Vector3`, with identical scalar fallback on non-AVX2 CPUs.
-- **Dedicated Vulkan DMA Transfer Queue** (`drivers/vulkan/rendering_device_driver_vulkan.cpp`):
-  - `command_queue_family_get` explicitly prioritizes a dedicated DMA `VK_QUEUE_TRANSFER_BIT` queue family (without graphics/compute bits) for async resource streaming, with automatic fallback to the graphics queue if none exists.
-  - Verified on RTX 5080: `Vulkan: Selected dedicated DMA transfer queue family #1 (flags=0xc) for async resource streaming.`
-- **ThinLTO + PGO Release Build Support** (`SConstruct`, `platform/windows/detect.py`, `custom.py`, `custom_template_release.py`):
-  - Added `pgo="none|generate|use"` (`MSVC: /GL + /LTCG:PGINSTRUMENT|PGOPTIMIZE`; `LLVM: -fprofile-instr-generate|use`).
+Profiles:
+- `custom.py`: editor. 2D navigation, TileMap, GridMap, MobileVR and OpenXR are off.
+- `custom_template_release.py`: Vulkan-only release template. Also drops 2D physics and 2D navigation.
 
-### 3. NVIDIA Streamline SDK `2.14.16` & DLSS 4.5 / DLAA (Phases 3–4)
-- **New Module (`modules/streamline/`)**: `config.py`, `SCsub`, `register_types.h/.cpp`, `streamline_manager.h/.cpp`.
-  - Dynamically loads `sl.interposer.dll` via `LoadLibraryW` + `GetProcAddress` (zero static `.lib` linking).
-  - Exposes `StreamlineManager` Engine singleton (`is_available`, `is_dlss_supported`, `is_dlss_rr_supported`, `is_dlss_g_supported`, `is_reflex_supported`, `get_sdk_version`, `apply_reflex_mode`, `reflex_sleep`, `set_reflex_marker`).
-- **Enum & ProjectSettings**:
-  - `scene/main/viewport.h/.cpp`, `servers/rendering/rendering_server_enums.h`, `servers/rendering/rendering_server.cpp`: Appended `SCALING_3D_MODE_DLSS = 6` and `SCALING_3D_MODE_DLAA = 7` (`VIEWPORT_SCALING_3D_TYPE_TEMPORAL`), exposed in `rendering/scaling_3d/mode` + `rendering/scaling_3d/dlss_preset` (`0` Default Transformer K/L/M, `1` Force K, `2` Force J).
-  - `servers/rendering/renderer_viewport.cpp`: Automatic fallback to FSR 2.2 when Streamline/DLSS is unavailable; enforces `1.0` scale for DLAA; scoped MSAA/TAA disable only on DLSS/DLAA viewports.
-- **Vulkan & RendererRD Hooks**:
-  - `drivers/vulkan/rendering_context_driver_vulkan.h/.cpp`, `drivers/vulkan/rendering_device_driver_vulkan.cpp`: `slInit`, deduplicated Vulkan instance/device extension registration, and `slSetVulkanInfo` post-device creation.
-  - `servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp`, `servers/rendering/renderer_rd/renderer_scene_render_rd.cpp`: Evaluates DLSS 4.5 / DLAA right before tone mapping via `RenderingDevice::driver_callback_add` with automatic RenderGraph image layout transitions.
+ConceptTest uses none of the disabled modules (checked 2026-12-08).
 
-### 4. Opt-In Rendering Enhancements — All OFF by Default (Part C)
-- **NVIDIA Reflex Low-Latency Mode** (`servers/rendering/rendering_server.cpp`, `modules/streamline/`, `main/main.cpp`, `servers/rendering/rendering_server_default.cpp`):
-  - `ProjectSettings`: `rendering/anti_aliasing/reflex_mode` (`0` Disabled [default], `1` Enabled, `2` Enabled + Boost).
-  - Hooks `slReflexSetOptions`, `slReflexSleep`, and PCL markers (`SIMULATION_START`, `RENDERSUBMIT_START`, `RENDERSUBMIT_END`, `PRESENT_START`, `PRESENT_END`) when enabled.
-- **Opt-In Screen-Space Contact Shadows** (`servers/rendering/rendering_server.cpp`, `servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp`):
-  - `ProjectSettings`: `rendering/shadows/directional_shadow/contact_shadows` (default `false`), `contact_shadows_length` (`0.15`), `contact_shadows_bias` (`0.005`).
-  - Hooks directional shadow casters into Forward+ SSCS pass right after the depth pre-pass when enabled.
-- **Opt-In Static Shadow Cascade Caching** (`servers/rendering/rendering_server.cpp`, `servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp`):
-  - `ProjectSettings`: `rendering/shadows/directional_shadow/cache_static_casters` (default `false`).
-  - Hashes directional light transforms, cascade passes, caster counts, and atlas size to skip redundant depth clears & re-rasterization when unchanged.
+Build commands. `d3d12=no` has to be given on the command line, because the platform default wins over the profile.
 
-### 5. Non-Invasive AI Agent Tooling — Dormant by Default (Part D)
-- **New Module (`modules/agent_bridge/`)**: `config.py`, `SCsub`, `register_types.h/.cpp`, `agent_bridge.h/.cpp` + CLI hooks in `main/main.cpp`.
-- **CLI Flags**:
-  - `--structured-logs`: Registers `StructuredJSONLogger` emitting single-line JSONL objects (`severity`, `file`, `line`, `column`, `function`, `message`, `stack_trace`) for errors/warnings.
-  - `--validate-only`: Headless fast validator checking all `.gd` scripts (`EditorLanguage::validate`), `.tscn`/`.tres` `ext_resource` paths, and `.gdshader` files (`ShaderPreprocessor` + `ShaderLanguage::compile`), emitting a single-line JSON report and exiting without launching the main loop.
-  - `--agent-bridge` & `--agent-port <port>` (or `EditorSettings` `network/agent_bridge/enabled = true`, `network/agent_bridge/port = 9001`): Starts a local `127.0.0.1` TCP JSON-RPC 2.0 server in the editor exposing `ping`, `get_scene_tree`, `get_node_properties`, `spawn_node`, `set_node_property`, `delete_node`, `undo`, `redo`, `capture_viewport_png`, and `advance_frames` — all scene edits wrapped in `EditorUndoRedoManager` for full Ctrl+Z undo support.
+    python -m SCons -j15 profile=custom.py d3d12=no
+    python -m SCons -j15 profile=custom_template_release.py d3d12=no
 
-- **Concept Engine Branding & Icon**:
-  - `version.py`: `name = "Concept Engine"`.
-  - `platform/windows/godot.ico`, `platform/windows/godot_console.ico`, `main/app_icon.png`, `main/splash.png`, `icon.png`, `editor/icons/TitleBarLogo.svg`, `editor/icons/Logo.svg`: Custom fiery Concept Engine logos & boot splash.
-- **Easy-to-Find Basic Settings & Auto-DLSS on Supported Hardware**:
-  - Promoted `rendering/scaling_3d/mode`, `rendering/scaling_3d/scale`, `rendering/scaling_3d/dlss_preset`, `rendering/anti_aliasing/reflex_mode`, `rendering/shadows/directional_shadow/contact_shadows`, `rendering/shadows/directional_shadow/cache_static_casters`, and `rendering/nvidia/auto_enable_dlss` (default `true`) to `GLOBAL_DEF_BASIC` (no Advanced Settings toggle required).
-  - Fixed `VkCommandBuffer` unwrapping via `RenderingDeviceDriver::command_buffer_get_native_handle()` and Streamline NGX UUID/AppID (`231313132` / `a0f57b54-1daf-4934-90ae-c4035c19df04`), enabling full RTX 5080 hardware features (`DLSS/DLAA: YES, DLSS-RR: YES, DLSS-G/MFG: YES [max gen=5], Reflex: YES, PCL: YES`) with visually verified clean DLSS 4.5 output.
-- **In-Game Video Settings (`D:\Projects\ConceptTest`)**:
-  - Added **AMD FSR 3.1/4** (Quality / Balanced / Performance / Native AA), **FSR 2.2**, **NVIDIA DLSS 4.5** (Quality / Balanced / Performance / Ultra Perf / DLAA), **DLSS 4.5 Preset**, **Frame Generation** (`Off / NVIDIA 2x / 3x / 4x / Auto / AMD FSR 2x` with safe mutual exclusion), **NVIDIA Reflex** (`Off / On / On + Boost`), **Contact Shadows**, and **Static Shadow Cache** to `Settings → Video` (`src/autoload/settings.gd`, `src/game/world_view.gd`, `src/ui/sodium/pages/settings_page.gd`), guarded with `Engine.has_singleton(...)` for 100% stock Godot 4.8 round-trip safety.
+`custom_template_release.py` sets `disable_path_overrides=yes`, as the official templates do: `--path`, `--script`
+and `override.cfg` are refused, so players can't run their own scripts in the shipped game.
 
-### 6. v3 Performance, Stability, FidelityFX FSR 3.1/4, Error Logging & Branding Upgrades
-- **DLSS 4.5 Distance Shimmering / Vibration Fixes**:
-  - Inverted `consts.jitterOffset` sign (`-jitter_pixels`) to match NVIDIA Streamline/NGX convention (preventing 2× sub-pixel jitter).
-  - Transposed `_projection_to_sl_row_major` (`row[c] = columns[c]`) so Godot column-vector matrices match Streamline's row-vector (`v * M`) convention, and switched `set_depth_correction(true, true, true)` for Vulkan `[0, 1]` reverse-Z depth.
-  - Added lightweight in-place compute pass (`servers/rendering/renderer_rd/shaders/effects/motion_vector_derive.glsl`, `CopyEffects::derive_invalid_motion_vectors`) to derive exact camera-reprojected motion vectors for Godot's `(-1, -1)` invalid-MV sentinel pixels (sky, static/unwritten pixels) before both DLSS and FSR 3.1/4.
-  - Restored full `-0.5` negative MIP bias (`render_scene_buffers_rd.cpp`), explicitly selected DLSS 4.5 Transformer Presets `K`/`M`/`L` by default (`preset_setting != 2`), and enabled DLSS internal `useAutoExposure` when no exposure buffer is tagged (`streamline_manager.cpp`).
-- **DLSS 4.5 Multi Frame Generation (DLSS-G / MFG)**:
-  - Routed Volk through `sl.interposer.dll`'s `vkGetInstanceProcAddr` (`volkInitializeCustom`) for automatic Vulkan swapchain hooking (`vkCreateSwapchainKHR`, `vkAcquireNextImageKHR`, `vkQueuePresentKHR`).
-  - Added Basic `ProjectSettings` `rendering/anti_aliasing/dlss_frame_generation` (`Disabled [default], 2x, 3x, 4x, Auto`), `StreamlineManager::apply_dlss_g_mode()`, automatic Reflex activation when MFG is enabled, and `kBufferTypeHUDLessColor` tagging.
-- **AMD FidelityFX SDK v2.4.0 (`modules/fidelityfx/`)**:
-  - Dynamically loads `amd_fidelityfx_loader_vk.dll` (`ffxCreateContext`, `ffxDispatch`, `ffxQuery`, `ffxConfigure`, `ffxDestroyContext`) with zero static `.lib` linking.
-  - Appended `SCALING_3D_MODE_FSR3 = 8` (`VIEWPORT_SCALING_3D_MODE_FSR3 = 8`, never shifting existing `0..7` enum values) with automatic fallback to FSR 2.2 if DLLs are absent.
-  - Added `rendering/anti_aliasing/amd_frame_generation` (default `0` Disabled) with strict mutual exclusion against NVIDIA DLSS-G and swapchain conflict detection so live in-game switching between DLSS, DLAA, FSR 3.1/4, FSR 2.2, and Frame Gen never crashes.
-- **Vulkan PSO Cache Stutter Fix (`servers/rendering/rendering_device.h/.cpp`)**:
-  - Replaced global `RenderingDevice::_thread_safe_` locking in `update_pipeline_cache()` / `_save_pipeline_cache()` with a dedicated `pipeline_cache_mutex` and throttled `vkGetPipelineCacheData` queries to at most once every 2s.
-- **True Split Static / Dynamic Directional Shadow Cascade Caching (`light_storage.h/.cpp`, `render_forward_clustered.cpp`)**:
-  - Partitions directional shadow casters into static map geometry vs. dynamic objects (`skeleton.is_valid()`, moving transforms, particles); caches static-only depth into `directional_shadow.static_cache_depth` and hardware-blits (`texture_copy`) + overlays only dynamic casters on cache hits.
-- **Expanded AVX2 + FMA SIMD**:
-  - Enabled scoped `/arch:AVX2` across **Jolt Physics** (`modules/jolt_physics/SCsub` — unlocks Jolt's native AVX2/FMA/F16C/LZCNT/BMI solvers), `core/math/SCsub` (plus explicit FMA batch `Transform3D::xform` in `core/math/transform_3d.h`), `scene/3d/SCsub` (`skeleton_3d.cpp`, `node_3d.cpp`), and `servers/rendering/SCsub` (`renderer_scene_cull.cpp`, `rendering_light_culler.cpp`).
-- **Auto-Cleaning Error Logger (`ConceptErrorLogger` in `core/io/logger.h/.cpp`, `main/main.cpp`)**:
-  - Lazily writes `user://logs/concept_errors_<timestamp>.log` ONLY when errors/script errors/shader errors occur (0 files on clean runs).
-  - Auto-prunes logs older than `debug/file_logging/error_log_retention_days` (default `7`), caps count at `debug/file_logging/max_error_log_files` (default `10`), and clears stale resolved error logs when a session exits cleanly with 0 errors.
-- **Concept Engine v2 Logo, Editor Theme & Isolated Project List**:
-  - Replaced fiery icon with tactical obsidian + bone-white + vermilion brushstroke Concept Engine logo preserving the original Godot silhouette/scale across `godot.ico`, `godot_console.ico`, `app_icon.png`, `icon.png`, `splash.png`, `Logo.svg`, `TitleBarLogo.svg`, and the Desktop shortcut.
-  - Updated default editor theme palette (`editor/settings/editor_settings.cpp`, `editor/themes/editor_theme_manager.cpp`) to Concept Engine's obsidian-charcoal (`#1B2026`, `contrast=0.28`) + readable vermilion-coral accent (`#F05A46`, `icon_saturation=1.6`).
-  - **Isolated Editor Data/Config/Cache (`editor/file_system/editor_paths.cpp`)**: Uses `"Concept Engine"` (`%APPDATA%\Concept Engine\`, `%LOCALAPPDATA%\Concept Engine\`) instead of `"Godot"` so Concept Engine maintains its own `projects.cfg` project list and `editor_settings-4.8.tres` without colliding with stock Godot. Game `user://` paths remain `"Godot"` for 100% stock 4.8 round-trip compatibility.
-  - **DLSS-G Unified Viewport, Per-Frame Options & Safe Shutdown (`modules/streamline/streamline_manager.h/.cpp`, `main/main.cpp`, `servers/rendering/rendering_server_default.cpp`, `servers/rendering/renderer_rd/renderer_scene_render_rd.cpp`)**: Unified primary 3D viewport onto `ViewportHandle(0)` with a shared per-frame `StreamlineManager::begin_frame()` `sl::FrameToken` and per-frame `slDLSSGSetOptions()` submission, fixed `Main::iteration()` so it never clobbers runtime `apply_dlss_g_mode()`/`apply_reflex_mode()` calls back to `ProjectSettings`, added present-thread `poll_dlss_g_state()` + `get_dlss_g_presented_frames()`, tagged Depth/MV with `eOnlyValidNow` when DLSS-G is active, and kept `sl.interposer.dll` mapped until process exit when Volk routes Vulkan through it.
-  - **v4 Default-ON GPU Optimizations (Zero/Minimal Visual Impact, 100% Stock 4.8 Round-Trip Safe)**:
-    1. **Dynamic Foveated + Edge-Aware VRS (Opt-In)** (`rendering/vrs/dynamic_vrs = false` [opt-in], `vrs.glsl`, `vrs.h/.cpp`, `render_scene_buffers_rd.cpp`, `renderer_scene_render_rd.cpp`): keeps center 55% + all high-contrast edges + 2D HUD at 1×1 while shading flat peripheral regions at 1×2/2×1 and flat far corners at 2×2 via `VK_KHR_fragment_shading_rate` (disabled by default to preserve 100% texture crispness when paired with DLSS/FSR).
-    2. **Conservative Sub-Texel Shadow Caster Culling** (`rendering/mesh_lod/conservative_micro_cull = true`, `render_forward_clustered.cpp`): skips casters smaller than 0.75 shadow texels on far cascades (`pass >= 1`).
-    3. **Split Static/Dynamic Shadow Caching + Zero-Flicker Far Cascade Throttling** (`rendering/shadows/directional_shadow/cache_static_casters = true`, `throttle_far_cascades = true`, `render_forward_clustered.cpp`): updates cascades 0 & 1 every frame, cascade 2 every 2nd frame, and cascade 3 every 4th frame using sub-rect static blits so throttled cascades retain previous depth with zero flicker.
-    4. **FP16 (`mediump` / `RelaxedPrecision`) Screen-Space & Post-Processing Shaders** (`ssao_blur.glsl`, `ssil_blur.glsl`, `blur_raster.glsl`): enables 2× FP16 throughput on RTX 5080 while preserving `highp` UVs.
-    5. **Dedicated Vulkan Async Compute Queue** (`drivers/vulkan/rendering_device_driver_vulkan.cpp`): prioritizes dedicated `VK_QUEUE_COMPUTE_BIT` (non-graphics) queue families alongside dedicated DMA transfer queues.
-    6. **Optimized Screen-Space Bandwidth** (`servers/rendering/rendering_server.cpp`): half-res SSAO/SSIL/SSR with 2-pass SSIL blur default.
-  - **v5 CPU Optimizations (100% Stock 4.8 Round-Trip Safe)**:
-    1. **Multi-Threaded `Skeleton3D` Skinning + AVX2 Animation Blending** (`scene/3d/skeleton_3d.cpp`, `scene/animation/SCsub`): parallelizes bone-to-skin matrix computation on `WorkerThreadPool` for skeletons with `>= 24` binds (main-thread RenderingServer upload for 100% thread safety) + scoped `/arch:AVX2` on `scene/animation/`.
-    2. **GDScript VM Hot-Loop Optimization** (`modules/gdscript/SCsub`): compiles `gdscript_vm.cpp` and `gdscript_function.cpp` with scoped `/arch:AVX2 /Ob3` (MSVC).
-    3. **Parallel Scene & Directional Shadow Cascade Culling** (`servers/rendering/rendering_server.cpp`): lowered `rendering/limits/spatial_indexer/threaded_cull_minimum_instances` default from `1000` → `256` so `WorkerThreadPool` culling engages automatically.
-    4. **AVX2 `NavigationServer3D` & RVO3D** (`modules/navigation_3d/SCsub`): scoped `/arch:AVX2` across Recast/Detour and RVO3D crowd avoidance.
-    5. **Redundant `Node3D` Transform-Propagation Early-Out** (`scene/3d/node_3d.cpp`): exact-equality (`==`) early-outs in `set_transform`, `set_position`, `set_rotation`, and `set_scale` when local state is clean.
-  - **Next-Build TODO — PGO (Profile-Guided Optimization) + Full LTO Release Build**:
-    - Build instrumented release template: `python -m SCons -j8 custom_py=custom_template_release.py target=template_release disable_path_overrides=no lto=full pgo=generate`
-    - Run a 30-second Saltstep 6v6 training pass to collect `.pgc` profiles across GDScript VM, Jolt Physics, and Forward+ Vulkan.
-    - Final optimized link: `python -m SCons -j8 custom_py=custom_template_release.py target=template_release disable_path_overrides=no lto=full pgo=use`
-  - Fixed `StreamlineManager::pre_vulkan_init()` to use manual hooking without `sl.dlss_g` in Editor / Project Manager so secondary editor popup/tooltip Vulkan swapchains never fail with `VkResult -3` (while full `sl.dlss_g` MFG activates automatically when playing the game).
-  - Fixed `FidelityFXManager::post_vulkan_device_init` to pass `&VkDeviceContext` (instead of raw `VkPhysicalDevice`) to `ffxQuery(FFX_API_QUERY_DESC_TYPE_GET_VERSIONS)`, resolving the Vulkan startup crash on Play/Edit and verifying `FSR 3.1/4 Upscaling: YES` alongside `Streamline` on RTX 5080.
+### PGO (the release template)
+
+Without PGO the MSVC-built template is about 5% slower on the CPU than the official one, which is built with
+GCC 16 and LTO. With PGO it is about 4% faster (section 5). The profile is `bin/godot.windows.template_release.x86_64.pgd`.
+After any engine change that touches hot code, retrain:
+
+1. `python -m SCons -j15 profile=custom_template_release.py d3d12=no pgo=generate`
+2. Put the instrumented exe (renamed to the game's name), the game's `.pck`, the SDK and addon DLLs, and the
+   matching toolset's `pgort140.dll` in one folder. The toolset is the one SCons reports ("Visual Studio 14.5"),
+   `VC/Tools/MSVC/14.51.*/bin/Hostx64/x64`.
+3. Play the benchmark there windowed: native, DLSS Quality and DLSS Ultra Performance were used, about 10 min each,
+   because the instrumented build loads slowly. Each clean exit writes a `godot.windows.template_release.x86_64!N.pgc`
+   next to the exe.
+4. Copy the `.pgc` files to `bin/`, then for each one run `pgomgr /merge <file.pgc> godot.windows.template_release.x86_64.pgd`.
+   Do the same for the `.console` ones. Then delete the `.pgc` files.
+5. `python -m SCons -j15 profile=custom_template_release.py d3d12=no pgo=use`. Check that the link reports
+   "100.0% ... optimized using profile data".
+
+Functions changed since training are compiled without profile data, which is still correct, just slower.
+
+**Shipping it (done in ConceptTest, 2026-12-08):**
+- The "Windows Desktop" preset's `custom_template/release` points at `bin/godot.windows.template_release.x86_64.exe`.
+  The debug template is still the official one.
+- `addons/concept_engine` is enabled. It is an EditorExportPlugin, stock-safe, and excluded from the pack. It copies
+  the SDK DLLs from the template's folder next to the exported exe. It does nothing when the preset uses the
+  official template.
+- A real export from the Concept editor shipped all 9 DLLs.
+- The exported game started with "DLSS/DLAA: YES, Reflex: YES" and FSR 4.1.2, and exited with code 0 and no errors.
+
+The DLLs that must sit next to the game exe:
+`sl.interposer.dll`, `sl.common.dll`, `sl.dlss.dll`, `sl.reflex.dll`, `sl.pcl.dll`, `nvngx_dlss.dll`,
+`NvLowLatencyVk.dll`, `amd_fidelityfx_loader_vk.dll` and `amd_fidelityfx_upscaler_vk.dll`. Without them the
+game still runs, but DLSS and FSR 3 fall back to FSR 2.2.
 
 ---
 
-## Verification & Stability Test Results
-1. **Verbose Startup (DMA + Streamline + mimalloc + Trimmed 3D)**:
-   - `Streamline: Loaded sl.interposer.dll (SDK 2.14.16).`
-   - `Streamline: Vulkan device bound! Features — DLSS/DLAA: YES, DLSS-RR: NO, DLSS-G/MFG: YES, Reflex: YES, PCL: YES.`
-   - `Vulkan: Selected dedicated DMA transfer queue family #1 (flags=0xc) for async resource streaming.`
-   - Clean `Streamline: slShutdown complete.` (`exit 0`).
-2. **Fast Headless `--validate-only --structured-logs` on `dead-circuit-clean`**:
-   - Checked **496 `.gd` scripts, 218 `.tscn`/`.tres` files, and 88 `.gdshader` files** in `7.70s` (`8.04s` wall) -> `error_count: 0, passed: true, exit 0`.
-3. **Stock Round-Trip Compatibility**:
-   - Unmodified stock 3D Godot project opened and ran cleanly in both Concept Engine and Stock 4.8 RC 2 (`exit 0`).
-   - FSR 2.2 mode on Saltstep rendered cleanly with zero regressions (`exit 0`).
-4. **Live Opt-In Editor AgentBridge (`--agent-bridge --agent-port 9001`)**:
-   - `ping` -> `{"engine": "Concept Engine", "status": "ok"}`
-   - `spawn_node` (`MeshInstance3D` `AgentTestMesh`) -> `set_node_property` (`visible=true`) -> `advance_frames` -> `capture_viewport_png` (`1986×1208`, `706,356 bytes` PNG) -> `undo` x2 -> `get_scene_tree` cleanly restored to original empty `Main` tree with zero reload dialogs or crashes.
+## 2. Upscalers: DLSS / DLAA (NVIDIA) and FSR 3.1 / 4 (AMD)
+
+New scaling modes are appended to the enum, so stock values keep their meaning:
+`Viewport.SCALING_3D_MODE_DLSS = 6`, `DLAA = 7`, `FSR3 = 8`.
+
+These files carry the enum and its hints: `scene/main/viewport.*`, `servers/rendering/rendering_server_enums.h`
+and `rendering_server.cpp`.
+
+If a mode isn't available, `RendererViewport` falls back to FSR 2.2. That covers no supported GPU, no runtime
+DLLs, a stereo viewport, or the Mobile/Compatibility renderer. DLSS/FSR 3 viewports turn 3D MSAA off internally.
+
+### Runtime files (next to the executable)
+- **Streamline:** `sl.interposer.dll`, `sl.common.dll`, `sl.dlss.dll`, `sl.reflex.dll`, `sl.pcl.dll`, `nvngx_dlss.dll`,
+  `NvLowLatencyVk.dll`.
+- **FidelityFX:** `amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_upscaler_vk.dll`.
+- Both SDKs are loaded only from the executable's folder. Each DLL's signature is checked before loading:
+  Streamline's embedded NVIDIA signature, and Authenticode for AMD. Nothing is linked statically.
+
+### `modules/streamline` (`StreamlineManager`, Engine singleton)
+- **Features:** DLSS Super Resolution / DLAA, Reflex and PCL only. Frame generation, DLSS-RR, DeepDVC and NIS are not loaded.
+- **Start-up:** `pre_vulkan_init()` runs before the Vulkan instance, and never in the project manager. It uses
+  manual hooking.
+  - `RenderingContextDriverVulkan` adds Streamline's instance extensions.
+  - `RenderingDeviceDriverVulkan` adds its device extensions and the `timelineSemaphore` feature when
+    Streamline needs it. It also calls `post_vulkan_device_init()` → `slSetVulkanInfo`.
+  - It swaps the five swapchain functions for Streamline's proxies, so `presentCommon` runs every frame.
+  - Only the first (main) device binds. RenderingDevices created later never do.
+- **Frames:**
+  - `Main::iteration()` calls `begin_frame()`: a new frame token, plus Reflex sleep and SIMULATION_START when Reflex is on.
+  - `RenderingServerDefault::draw()` sends SIMULATION_END and hands the token to the render thread
+    (`_draw_streamline`), which sends RENDERSUBMIT_START/END and PRESENT_START/END around `end_frame`.
+- **DLSS dispatch:**
+  - In `RenderForwardClustered::_render_scene`, the `SCALE_DLSS` branch next to stock FSR 2.2, through
+    `driver_callback_add`. Inputs are read in SHADER_READ_ONLY layout; the output is written in GENERAL.
+  - Before it, `CopyEffects::derive_invalid_motion_vectors` fills sky / unwritten motion vectors
+    the same way FSR 2.2 does. That shader is compiled on first use.
+  - Each `RenderSceneBuffersRD` gets its own upscaler viewport id. A resize makes a new id, and the old
+    one's resources are freed four frames later.
+  - A camera cut resets the history: more than 5 m of movement or roughly 75° of rotation in one frame.
+  - If an evaluate fails, a bilinear blit fills the output instead, so it is never left undefined.
+- **Settings:**
+  - `rendering/scaling_3d/dlss_preset`: 0 = NVIDIA default, 1 = force K, 2 = force J.
+  - `rendering/anti_aliasing/reflex_mode`: 0 = off (default), 1 = on, 2 = on + boost.
+  - Both are read once at start-up. At runtime: `set_dlss_preset()` and `apply_reflex_mode()`.
+
+### `modules/fidelityfx` (`FidelityFXManager`, Engine singleton)
+- **Scope:** FSR 3.1 / 4 upscaling only. Frame generation was removed.
+- **Contexts:**
+  - One per viewport id, created on the render thread by `prepare_viewport()` before the dispatch is queued.
+    A resize re-creates it; the old one is destroyed once the GPU is done with it.
+  - Flags: HDR, inverted depth and auto exposure. Motion-vector scale is the render size, as in FSR 2.2.
+- **Missing input:** no reactive mask. Godot's is an alpha-swizzled view of the colour image, which FSR would read as red.
+
+### Shutdown
+`RenderingServerDefault::_finish()` calls the new `RenderingDevice::shutdown_external_sdks()` on the render
+thread. That happens right after the rasterizer is finalized: every viewport's upscaler resources are freed by
+then, and every swapchain and surface still exists. NVIDIA's docs require that order. Before this, Streamline
+was shut down after the swapchains, crashed in `sl.common` and wrote a minidump to
+`C:\ProgramData\NVIDIA\Streamline\` on every exit, even with DLSS off.
+- `RenderingDevice::shutdown_external_sdks()` waits for every frame, begins a new one (`screen_free` and
+  `finalize` still record after it), then calls `RenderingDeviceDriver::shutdown_external_sdks()`.
+- The Vulkan driver shuts down FidelityFX, then Streamline. Each waits for the device to go idle first.
+- It then puts the loader's five swapchain functions back, so `screen_free` doesn't call into the unloaded
+  interposer.
+- `RenderingDevice::finalize()` and the driver's destructor make the same call, as a fallback.
+
+### Frame tokens
+A draw outside `Main::iteration()` (`RenderingServer.force_draw()`, which ConceptTest uses while a test
+window is tucked away) used to reuse the last main-thread token. Streamline then logged "Setting different
+'common' constants multiple times within the same frame is NOT allowed!". When the render thread is handed the
+same frame index twice, it now takes a fallback token of its own.
+
+### Device features
+Streamline asks for `descriptorIndexing`, the Vulkan 1.2 umbrella name. The driver now chains
+`VkPhysicalDeviceDescriptorIndexingFeatures`, which turns on every sub-feature the GPU supports.
+Before this, DLSS reported "not enabled" and stayed off.
 
 ---
 
-## Benchmark Results — Saltstep (Fullscreen 1440p, Live 6v6 Warfare Bot Match)
-**Test Conditions**: `dead-circuit-clean`, Fullscreen `2560×1440`, VSync disabled, deterministic seed `133742`, live 6v6 Warfare TDM bot match (`Game.start_warfare`), 3.0s warmup + 14.0s deterministic camera pass across Saltstep's 3 terraces, RTX 5080 (Driver `621.24`). All Control HUDs, menus, and CanvasLayer overlays rendered cleanly after 2D module trimming.
+## 3. Other engine changes
+- **`RenderingDevice::update_pipeline_cache`:** uses its own mutex instead of the RenderingDevice-wide lock, and
+  checks the cache size at most every 2 s. A pipeline-cache save no longer blocks rendering while it serialises.
+- **`Node3D`:** `set_transform`, `set_position`, `set_rotation` and `set_scale` return early when the value is unchanged
+  and the local transform is clean.
+- **`RenderingDeviceDriver::command_buffer_get_native_handle()`:** new virtual, so the SDKs can record into Godot's command buffer.
+- **Two stock 4.8 RC 2 exit bugs fixed** (both printed errors on every exit of a game with a separate render thread):
+  - `RenderingServerDefault::finish()` hands the RenderingDevice back to the main thread when the render
+    thread ends. Before, `~RenderingDevice` ran `finalize()` on the main thread, which failed the render-thread
+    check ("This function (finalize) can only be called from the render thread") and was skipped.
+  - `RendererCanvasRenderRD::_canvas_texture_invalidation_callback` skips uniform sets that are already gone.
+    The RD frees a batch uniform set with its textures, and the cache frees it on eviction. Neither removed it
+    from the CanvasTexture's list, so freeing the CanvasTexture freed it again ("Attempted to free invalid ID",
+    five times on ConceptTest's exit).
+- **Branding:**
+  - `version.py` name; icons and splash; editor theme defaults.
+  - Editor data and config go in `%APPDATA%\Concept Engine` (`editor/file_system/editor_paths.cpp`), so the
+    project list is separate from stock Godot's. Game `user://` paths are unchanged.
 
-| Build / Mode | Internal → Output | Avg FPS | 1% Low FPS | Avg Frame Time (ms) | Frames (14s) | Notes |
-|---|---|---|---|---|---|---|
-| **Stock Godot 4.8 RC 2** (Native Bilinear) | 2560×1440 → 2560×1440 | `77.71` | `2.44` | `12.868` | `1,088` | Baseline |
-| **Concept Engine (DLSS 4.5 Quality, 0.67x)** | 1715×965 → 2560×1440 | **`111.31`** | **`7.15`** | **`8.984`** | **`1,559`** | **+43.2% Avg FPS** (warm cache) |
-| **Concept Engine (DLAA, 1.0x)** | 2560×1440 → 2560×1440 | **`97.09`** | **`6.29`** | **`10.299`** | **`1,360`** | **+24.9% Avg FPS** (warm cache) |
-| **Concept Engine v2 (Parts A–D, DLSS 4.5 Quality)** | 1715×965 → 2560×1440 | `73.00` | `2.12` | `13.699` | `1,022` | Cold post-rebuild shader cache |
-| **Concept Engine v2 (Parts A–D, DLAA 1.0x)** | 2560×1440 → 2560×1440 | `80.12` | `3.91` | `12.481` | `1,122` | Trimmed + mimalloc + AVX2 + DMA |
-| **Concept Engine v2 (DLSS Quality + Reflex Boost + Contact Shadows + Shadow Cache)** | 1715×965 → 2560×1440 | **`88.35`** | **`3.75`** | **`11.319`** | **`1,237`** | **+13.7% vs. Stock** with all opt-in FX ON |
-| **Concept Engine v3 (Fixed DLSS 4.5 Quality + Split Shadow Cache + Reflex Boost + AVX2 Jolt/Math/Skeleton/Culling + PSO Fix)** | 1715×965 → 2560×1440 | **`137.34`** | **`17.35`** | **`7.281`** | **`1,923`** | **+76.7% Avg FPS / 7.1× 1% Low vs. Stock** |
-| **Concept Engine v3 (DLSS 4.5 Quality + DLSS-G 2× MFG + Opt-in FX)** | 1715×965 → 2560×1440 | **`109.64`** (~219 disp) | **`4.73`** | **`9.121`** | **`1,535`** | Verified live 2× MFG (up to 4× supported on RTX 5080) |
-| **Stock Godot 4.8 RC 2 (v0.1.62 Locked-Camera 6v6, SDFGI ON, Native)** | 2560×1440 → 2560×1440 | `83.02` | `13.39` | `12.046` | `1,437` | `1,486 draws` / `2,448 objs` baseline |
-| **Concept Engine v5 Full LTO (v0.1.62 Locked-Camera 6v6, SDFGI ON, Native)** | 2560×1440 → 2560×1440 | **`103.15`** | **`63.47`** | **`9.694`** | **`1,542`** | **+24.2% Avg FPS / 4.74× 1% Low vs. Stock (No DLSS)** |
-| **Concept Engine v5 Full LTO (v0.1.62 Locked-Camera 6v6, SDFGI ON, DLSS 4.5 Quality)** | 1715×965 → 2560×1440 | **`119.66`** | **`86.99`** | **`8.357`** | **`1,748`** | **+44.1% Avg FPS / 6.50× 1% Low vs. Stock (0 FG)** |
+## 4. Removed in the 2026-12-08 review (do not bring back without an A/B benchmark and a visual check)
+- **Changes to stock defaults:**
+  - Half-resolution SSAO/SSIL/SSR.
+  - The SSIL blur passes.
+  - The threaded-cull threshold (1000 → 256).
+  - The −0.5 mip bias change.
+  - Auto-enabled DLSS (`rendering/nvidia/auto_enable_dlss`), plus ConceptTest's first-run DLSS default.
+- **Effects that changed the picture or did nothing:**
+  - Static shadow cascade caching and far-cascade throttling.
+  - Sub-texel shadow caster culling.
+  - The engine-side contact shadows. ConceptTest has its own: `src/shaders/contact_shadows.gdshader`.
+  - Dynamic VRS.
+  - FP16 blur shaders.
+- **AVX2 and threading:**
+  - Per-file `/arch:AVX2` flags, which broke the One Definition Rule. Replaced by the global `x86_64_avx2` option.
+  - The hand-written AVX2 `Variant`/`Transform3D` paths.
+  - Multithreaded `Skeleton3D` skinning.
+  - The dedicated transfer/compute queue selection.
+- **Features:**
+  - DLSS-G multi-frame generation and AMD frame generation.
+  - The agent bridge module (`--agent-bridge`, `--validate-only`, `--structured-logs`).
+  - `ConceptErrorLogger`.
 
-*(Reference static-scene baseline without bots, Stock 4.8 RC 2, 2560×1440 Bilinear 1.0x: `477.62 Avg FPS`, `271.69 1% Low FPS`, `2.094 ms`.)*
+## 5. Verification and benchmarks
+See the 2026-12-08 entry below. The numbers in Gemini's earlier table were measured with the removed
+features and bugs (DLSS without Streamline's present hook, mismatched frame tokens), so they are not kept.
+
+### 2026-12-08: after the review
+- **Builds:** the editor (`profile=custom.py`) and the release template (`profile=custom_template_release.py`) both
+  build cleanly with `x86_64_avx2=yes` and LTO.
+  - Three thirdparty libraries can't take AVX2 under MSVC and stay on the stock SSE4.2 baseline:
+    - etcpak: Godot's copy lacks the tables its AVX2 path needs.
+    - Embree (raycast): its AVX2 kernels aren't shipped.
+    - V-HACD: MSVC internal compiler error C1001.
+  - All three are editor or import code, except Embree, which also does occlusion culling at runtime. Stock builds
+    Embree at SSE4.2 too, so that's no loss.
+- **ConceptTest `tools/check_project.gd` (headless):** same result as stock. The one failure is a docs CSS drift,
+  and the 51-object leak warning appears on stock as well. Time: 5.9 s vs 6.4 s for stock.
+- **Headless SALTSTEP 6v6 benchmark** (the CPU side only, Ryzen 7 7800X3D, two runs each):
+
+  | Build | fps (runs 1, 2) | median ms |
+  | --- | --- | --- |
+  | Concept | 537.2, 544.0 | 1.72, 1.70 |
+  | stock 4.8 RC2 | 536.3, 546.1 | 1.72, 1.70 |
+
+  A tie: this frame is GDScript-bound, which compiler flags don't change.
+- **Float results:** `Geometry2D.triangulate_polygon` gives identical results on both engines over 14,000 random polygons.
+
+### 2026-12-08: windowed checks (RTX 5080, driver 621.24, 2560x1440, SALTSTEP 6v6)
+- **Start-up:** "Streamline: Vulkan device bound. DLSS/DLAA: YES, Reflex: YES." and "FidelityFX: Vulkan device
+  bound (FSR 4.1.2)."
+  - DLSS first stayed off, because `descriptorIndexing` wasn't enabled (fixed, see "Device features").
+  - The "Property not found" warnings for the unset settings are gone.
+- **Exit:** no errors, exit code 0, no new Streamline minidump.
+  - Stock still prints six errors on every exit (the two stock bugs fixed in section 3).
+  - The only warnings left are the project's own, plus two that only show with `--verbose`:
+    - NavigationServer2D falls back to its dummy, because 2D navigation is compiled out.
+    - Streamline notes that three command-list hooks aren't supported. That's expected with manual
+      hooking and state tracking off.
+- **Image:** screenshots 3 s into each benchmark view for stock native, custom native, DLSS Quality, DLAA and
+  FSR 3 Quality.
+  - Custom native looks the same as stock.
+  - DLSS Quality matches native detail on the palm fronds and bunting, with no ghosting or smearing.
+  - FSR 3 Quality is very close, slightly softer.
+- **GPU benchmark** (`tools/bench/benchmark_driver.gd` with the upscaling mode forced; 48 s of live fight per run;
+  frame rate uncapped). Same-config runs vary by up to about 8% (bots fight differently each run).
+
+  | Mode | Build | runs | fps avg | median ms | GPU ms |
+  | --- | --- | --- | --- | --- | --- |
+  | Native | stock | 2 | 219.3, 227.4 | 4.51, 4.36 | 4.14, 4.12 |
+  | Native | Concept | 4 | 224.3, 224.8, 221.6, 215.9 | 4.34, 4.38, 4.36, 4.45 | 4.27–4.41 |
+  | Native, SDK DLLs removed | Concept | 2 | 224.1, 225.8 | 4.37, 4.38 | 4.17, 4.28 |
+  | FSR 2.2 Quality | stock | 2 | 278.2, 257.6 | 3.54, 3.80 | 3.29, 3.50 |
+  | FSR 2.2 Quality | Concept | 2 | 265.3, 275.3 | 3.61, 3.50 | 3.57, 3.46 |
+  | FSR 3.1/4 Quality | Concept | 2 | 265.1, 262.3 | 3.61, 3.67 | 3.50, 3.59 |
+  | DLSS Quality | Concept | 2 | 251.2, 247.7 | 3.86, 3.90 | 3.96, 3.90 |
+
+  - **Native:** a tie with stock. The frame is GPU-bound, and nothing in the engine changes the GPU work.
+  - **Streamline and FidelityFX loaded but idle:** about 0.1 ms of GPU time, inside the noise.
+  - **Upscalers:** FSR 2.2 and FSR 3/4 Quality are about 20% faster than native, and DLSS Quality about 12%.
+    DLSS 4's transformer model costs more GPU time than FSR at 1440p, so its gain is image quality, not speed.
+- **Stability:** stock froze completely in 2 of its 4 native runs, about 37 s into the benchmark (frame log
+  stops mid-line, killed by the 400 s timeout). Every Concept benchmark session (over 15) ran to the end.
+  The cause in stock wasn't traced.
+- **Not tested:** Reflex on (`reflex_mode` 1/2), DLSS Balanced/Performance/Ultra Performance, and the release
+  template in a windowed run.
+
+### 2026-12-08: shipped builds, official 4.8 RC 2 template vs Concept release template
+
+How the tests were run:
+- Both templates ran the same exported `.pck`. Official templates ignore `--script`, `--path` and `override.cfg`,
+  so the scratch bench pack had a temporary autoload baked in. It started `tools/bench/benchmark_driver.gd`, or a
+  `tools/look/` driver, set up as `tools/playtest.gd` sets one up.
+- SALTSTEP 6v6, RTX 5080.
+
+**CPU only** (headless, `--render-thread safe`). Each official run was paired with a Concept run.
+
+| Template | runs | fps avg | median ms | 1% low ms |
+| --- | --- | --- | --- | --- |
+| official (GCC 16, LTO) | 5 | 778, 775, 777, 765, 785 | 1.19–1.22 | 2.35–2.52 |
+| Concept, MSVC, no PGO | 3 | 741, 739, 745 | 1.23–1.25 | 2.47–2.64 |
+| **Concept, MSVC + PGO** | 2 | **819, 799** | **1.14, 1.17** | **2.32, 2.35** |
+
+**Windowed, 2560x1440, uncapped** (1 run each):
+
+| Template | Mode | fps avg | median ms | 1% low ms | GPU ms |
+| --- | --- | --- | --- | --- | --- |
+| official | native | 247.9 | 3.93 | 8.31 | 3.58 |
+| Concept PGO | native | 253.6 | 3.89 | 6.56 | 3.84 |
+| Concept PGO | DLSS Quality | 272.3 | 3.60 | 6.25 | 3.70 |
+| Concept PGO | FSR 3.1/4 Quality | 292.7 | 3.33 | 5.99 | 3.29 |
+
+**Picture.** `tools/look/light_shots.gd` takes fixed 1080p shots at 4 stops in the clean look, with no bots.
+- Official, Concept and Concept PGO differ from each other by less than two official runs differ from each other.
+- The only differing areas are animated: the fountain water, wind and sky.
+
+**GPU time at fixed stops** (`light_shots` mean, ms):
+
+| Run | GPU ms |
+| --- | --- |
+| official | 3.37, 3.43 |
+| Concept | 3.48 |
+| Concept PGO | 3.60 |
+| Concept PGO without the SDK DLLs | 3.55 |
+
+- The loaded but idle SDKs cost about 0.05 ms. The other 0.1–0.15 ms wasn't traced. Nothing in the native
+  render path differs from stock.
+
+**Errors.** Over every run, the Concept templates printed no engine errors: the only one was the project's
+`swarm_0.jpg` loader error, which both templates print. The official template prints 5 "Attempted to free
+invalid ID" and the skipped `finalize` on every windowed exit.
+
+### 2026-12-08: GPU frame time on ConceptTest's SALTSTEP (game-side, no engine change)
+
+- Measured at 1440p with light_shots, mean of 4 stops: GLOBAL ILLUMINATION 2 (SDFGI + SSIL) 3.56 ms, 1 (SSIL) 3.10 ms,
+  0 (none) 2.77 ms. So SDFGI costs about 0.46 ms and SSIL about 0.33 ms.
+- Tried replacing both with an outdoor lightmap bake (ConceptTest `LightBake`, `tools/bake/bake_lightmaps.py --outdoor`,
+  `tools/bake/bake_match.py [--fit]`). It saved about 17 % of GPU time at 1080p, but it did not look the same. The
+  bake is left OFF, and SALTSTEP draws exactly as before (block diff to live 0.03-0.11 on the steady stops).
+- The look depends on SDFGI. With SDFGI off, the probe grid's ambient takes over and the shade turns grey and
+  brighter (block diff 8-50). It isn't an invisible cost.
+
+### 2026-12-08: engine changes after the GPU-time work
+
+**Node3D: back to stock.** `scene/3d/node_3d.cpp` is the `stock-4.8-rc2` file again. Gemini's four early-returns
+(db28295) changed behaviour for stock projects, and they were never A/B gated.
+
+**Streamline is opt-in per project.** `rendering/scaling_3d/nvidia_streamline` (default `false`) is read in
+`StreamlineManager::pre_vulkan_init`.
+- A project without it gets no Streamline hooks at all, so it behaves as stock.
+- Stock 4.8 ignores the unknown setting, so a project with it still opens in stock.
+- ConceptTest sets it to `true`.
+
+**`RenderingServer.viewport_sdfgi_sample(viewport, origin, points, mode=0, min_cascade=-1)`** (new). It returns
+the diffuse light SDFGI gives at caller-supplied points. It uses the same probes, occlusion and weights as
+`gi.glsl` (`shaders/environment/sdfgi_sample.glsl`; keep the two in step).
+- Input: 6 floats per point (position, normal).
+- Output: 16 floats per point, a linear fit E(d) = c0 + c·d: (c0.rgb, found), (cx.rgb, 0), (cy.rgb, 0), (cz.rgb, 0).
+- Modes: 0 fits a surface from 5 reads; 1 fits a probe in free space from the 6 axes.
+- The UBO fill moved into `GI::SDFGI::fill_data`, which `pre_process_gi` also uses, so live and sampled data
+  can't drift apart.
+- Use: ConceptTest's `tools/bake/gi_capture_driver.gd` records SDFGI's own result into a directional lightmap.
+  SDFGI can then be off with the same look; SSIL stays on, because it applies over lightmaps.
+- Stock projects never call it.
+
+**Command-line tools** (`main/concept_tools.h/.cpp`). They exist in debug and editor builds only; release
+templates compile empty stubs. Each one is off unless its flag is given.
+
+| Flag | What it does |
+| --- | --- |
+| `--check-scripts` | Parses and type-checks every `.gd` under `res://` (skipping `.gdignore` and dot folders). Prints `path:line:col: error: msg`, then `CHECK_SCRIPTS <files>, <errors> ...`. Exits 1 on any error. |
+| `--check-scripts-warnings` | The same, with warnings printed too. |
+| `--log-json <file>` | Writes every error and warning as one JSON line: time_ms, frame, type, message, code, function, file, line, and the script stack. |
+| `--profile-gdscript <file>` | Turns on every script language's profiler, native calls included. On exit it writes a CSV of self_ms, total_ms, calls, self_us_per_call and function, sorted by self time. |
+| `--inspect <port>` | A read-only HTTP/JSON server on 127.0.0.1, polled on the main thread. Endpoints: `/perf`, `/tree?root=&depth=`, `/node?path=`, `/gpu` (turns on render-time measurement per viewport), `/errors` (the last 200, also kept without `--log-json`), `/screenshot?path=<absolute png>`. |

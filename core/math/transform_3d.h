@@ -35,10 +35,6 @@
 #include "core/math/plane.h"
 #include "core/templates/vector.h"
 
-#if defined(__AVX2__) && !defined(REAL_T_IS_DOUBLE)
-#include <immintrin.h>
-#endif
-
 struct [[nodiscard]] Transform3D {
 	static const Transform3D FLIP_X;
 	static const Transform3D FLIP_Y;
@@ -261,48 +257,12 @@ _FORCE_INLINE_ AABB Transform3D::xform_inv(const AABB &p_aabb) const {
 
 Vector<Vector3> Transform3D::xform(const Vector<Vector3> &p_array) const {
 	Vector<Vector3> array;
-	const int size = p_array.size();
-	array.resize(size);
+	array.resize(p_array.size());
 
 	const Vector3 *r = p_array.ptr();
 	Vector3 *w = array.ptrw();
 
-	int i = 0;
-#if defined(__AVX2__) && !defined(REAL_T_IS_DOUBLE)
-	if (size >= 4) {
-		const __m128 b00 = _mm_set1_ps(basis.rows[0][0]);
-		const __m128 b01 = _mm_set1_ps(basis.rows[0][1]);
-		const __m128 b02 = _mm_set1_ps(basis.rows[0][2]);
-		const __m128 b10 = _mm_set1_ps(basis.rows[1][0]);
-		const __m128 b11 = _mm_set1_ps(basis.rows[1][1]);
-		const __m128 b12 = _mm_set1_ps(basis.rows[1][2]);
-		const __m128 b20 = _mm_set1_ps(basis.rows[2][0]);
-		const __m128 b21 = _mm_set1_ps(basis.rows[2][1]);
-		const __m128 b22 = _mm_set1_ps(basis.rows[2][2]);
-		const __m128 ox = _mm_set1_ps(origin.x);
-		const __m128 oy = _mm_set1_ps(origin.y);
-		const __m128 oz = _mm_set1_ps(origin.z);
-
-		for (; i + 3 < size; i += 4) {
-			const __m128 vx = _mm_set_ps(r[i + 3].x, r[i + 2].x, r[i + 1].x, r[i].x);
-			const __m128 vy = _mm_set_ps(r[i + 3].y, r[i + 2].y, r[i + 1].y, r[i].y);
-			const __m128 vz = _mm_set_ps(r[i + 3].z, r[i + 2].z, r[i + 1].z, r[i].z);
-
-			const __m128 rx = _mm_fmadd_ps(b00, vx, _mm_fmadd_ps(b01, vy, _mm_fmadd_ps(b02, vz, ox)));
-			const __m128 ry = _mm_fmadd_ps(b10, vx, _mm_fmadd_ps(b11, vy, _mm_fmadd_ps(b12, vz, oy)));
-			const __m128 rz = _mm_fmadd_ps(b20, vx, _mm_fmadd_ps(b21, vy, _mm_fmadd_ps(b22, vz, oz)));
-
-			alignas(16) float out_x[4], out_y[4], out_z[4];
-			_mm_store_ps(out_x, rx);
-			_mm_store_ps(out_y, ry);
-			_mm_store_ps(out_z, rz);
-			for (int k = 0; k < 4; ++k) {
-				w[i + k] = Vector3(out_x[k], out_y[k], out_z[k]);
-			}
-		}
-	}
-#endif
-	for (; i < size; ++i) {
+	for (int i = 0; i < p_array.size(); ++i) {
 		w[i] = xform(r[i]);
 	}
 	return array;

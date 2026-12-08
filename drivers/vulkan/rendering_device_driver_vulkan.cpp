@@ -637,10 +637,12 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	_register_requested_device_extension(VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME, false);
 
 #ifdef STREAMLINE_ENABLED
-	for (const String &ext : StreamlineManager::get_singleton()->get_required_vulkan_device_extensions()) {
-		CharString ext_cs = ext.utf8();
-		if (!requested_device_extensions.has(ext_cs)) {
-			_register_requested_device_extension(ext_cs, false);
+	if (StreamlineManager::get_singleton() != nullptr && StreamlineManager::get_singleton()->is_initialized() && !StreamlineManager::get_singleton()->is_available()) {
+		for (const String &ext : StreamlineManager::get_singleton()->get_required_vulkan_device_extensions()) {
+			const CharString ext_cs = ext.utf8();
+			if (!requested_device_extensions.has(ext_cs)) {
+				_register_requested_device_extension(ext_cs, false);
+			}
 		}
 	}
 #endif
@@ -1065,6 +1067,29 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			if (enabled_device_extension_names.has(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME)) {
 				buffer_device_address_support = device_features_vk_1_2.bufferDeviceAddress;
 			}
+			timeline_semaphore_support = device_features_vk_1_2.timelineSemaphore;
+			// Only turned on when Streamline (DLSS) asks for it; stock Godot leaves descriptor indexing off.
+			descriptor_indexing_support = device_features_vk_1_2.descriptorIndexing;
+			descriptor_indexing_supported_features.shaderInputAttachmentArrayDynamicIndexing = device_features_vk_1_2.shaderInputAttachmentArrayDynamicIndexing;
+			descriptor_indexing_supported_features.shaderUniformTexelBufferArrayDynamicIndexing = device_features_vk_1_2.shaderUniformTexelBufferArrayDynamicIndexing;
+			descriptor_indexing_supported_features.shaderStorageTexelBufferArrayDynamicIndexing = device_features_vk_1_2.shaderStorageTexelBufferArrayDynamicIndexing;
+			descriptor_indexing_supported_features.shaderUniformBufferArrayNonUniformIndexing = device_features_vk_1_2.shaderUniformBufferArrayNonUniformIndexing;
+			descriptor_indexing_supported_features.shaderSampledImageArrayNonUniformIndexing = device_features_vk_1_2.shaderSampledImageArrayNonUniformIndexing;
+			descriptor_indexing_supported_features.shaderStorageBufferArrayNonUniformIndexing = device_features_vk_1_2.shaderStorageBufferArrayNonUniformIndexing;
+			descriptor_indexing_supported_features.shaderStorageImageArrayNonUniformIndexing = device_features_vk_1_2.shaderStorageImageArrayNonUniformIndexing;
+			descriptor_indexing_supported_features.shaderInputAttachmentArrayNonUniformIndexing = device_features_vk_1_2.shaderInputAttachmentArrayNonUniformIndexing;
+			descriptor_indexing_supported_features.shaderUniformTexelBufferArrayNonUniformIndexing = device_features_vk_1_2.shaderUniformTexelBufferArrayNonUniformIndexing;
+			descriptor_indexing_supported_features.shaderStorageTexelBufferArrayNonUniformIndexing = device_features_vk_1_2.shaderStorageTexelBufferArrayNonUniformIndexing;
+			descriptor_indexing_supported_features.descriptorBindingUniformBufferUpdateAfterBind = device_features_vk_1_2.descriptorBindingUniformBufferUpdateAfterBind;
+			descriptor_indexing_supported_features.descriptorBindingSampledImageUpdateAfterBind = device_features_vk_1_2.descriptorBindingSampledImageUpdateAfterBind;
+			descriptor_indexing_supported_features.descriptorBindingStorageImageUpdateAfterBind = device_features_vk_1_2.descriptorBindingStorageImageUpdateAfterBind;
+			descriptor_indexing_supported_features.descriptorBindingStorageBufferUpdateAfterBind = device_features_vk_1_2.descriptorBindingStorageBufferUpdateAfterBind;
+			descriptor_indexing_supported_features.descriptorBindingUniformTexelBufferUpdateAfterBind = device_features_vk_1_2.descriptorBindingUniformTexelBufferUpdateAfterBind;
+			descriptor_indexing_supported_features.descriptorBindingStorageTexelBufferUpdateAfterBind = device_features_vk_1_2.descriptorBindingStorageTexelBufferUpdateAfterBind;
+			descriptor_indexing_supported_features.descriptorBindingUpdateUnusedWhilePending = device_features_vk_1_2.descriptorBindingUpdateUnusedWhilePending;
+			descriptor_indexing_supported_features.descriptorBindingPartiallyBound = device_features_vk_1_2.descriptorBindingPartiallyBound;
+			descriptor_indexing_supported_features.descriptorBindingVariableDescriptorCount = device_features_vk_1_2.descriptorBindingVariableDescriptorCount;
+			descriptor_indexing_supported_features.runtimeDescriptorArray = device_features_vk_1_2.runtimeDescriptorArray;
 			if (enabled_device_extension_names.has(VK_KHR_VULKAN_MEMORY_MODEL_EXTENSION_NAME)) {
 				vulkan_memory_model_support = device_features_vk_1_2.vulkanMemoryModel;
 				vulkan_memory_model_device_scope_support = device_features_vk_1_2.vulkanMemoryModelDeviceScope;
@@ -1376,6 +1401,78 @@ Error RenderingDeviceDriverVulkan::_add_queue_create_info(LocalVector<VkDeviceQu
 	return OK;
 }
 
+void RenderingDeviceDriverVulkan::_initialize_upscaler_sdks() {
+	// Binds NVIDIA Streamline (DLSS, Reflex) and AMD FidelityFX (FSR 3.1/4) to the first (main) rendering
+	// device only; local devices never get them.
+	const RenderingContextDriverVulkan::Functions &functions = context_driver->functions_get();
+	if (functions.GetDeviceProcAddr == nullptr) {
+		return;
+	}
+#ifdef STREAMLINE_ENABLED
+	StreamlineManager *sl = StreamlineManager::get_singleton();
+	if (sl != nullptr && sl->is_initialized() && !sl->is_available()) {
+		uint32_t gfx_family = UINT32_MAX;
+		for (uint32_t i = 0; i < queue_family_properties.size(); i++) {
+			if ((queue_family_properties[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && !queue_families[i].is_empty()) {
+				gfx_family = i;
+				break;
+			}
+		}
+		HashSet<String> enabled_features;
+		if (timeline_semaphore_enabled) {
+			enabled_features.insert("timelineSemaphore");
+		}
+		if (descriptor_indexing_enabled) {
+			enabled_features.insert("descriptorIndexing");
+		}
+		if (buffer_device_address_support) {
+			enabled_features.insert("bufferDeviceAddress");
+		}
+		if (shader_capabilities.shader_float16_is_supported) {
+			enabled_features.insert("shaderFloat16");
+		}
+		if (shader_capabilities.shader_int8_is_supported) {
+			enabled_features.insert("shaderInt8");
+		}
+		if (vulkan_memory_model_support && vulkan_memory_model_device_scope_support) {
+			enabled_features.insert("vulkanMemoryModel");
+			enabled_features.insert("vulkanMemoryModelDeviceScope");
+		}
+		if (gfx_family != UINT32_MAX && sl->post_vulkan_device_init(context_driver->instance_get(), physical_device, vk_device, gfx_family, queue_families[gfx_family].size(), enabled_features, (void *)functions.GetDeviceProcAddr)) {
+			upscaler_sdks_bound = true;
+			// Manual hooking: Streamline must see swapchain creation and every present.
+			PFN_vkCreateSwapchainKHR create_swapchain = PFN_vkCreateSwapchainKHR(sl->get_device_proc_proxy(vk_device, "vkCreateSwapchainKHR"));
+			PFN_vkDestroySwapchainKHR destroy_swapchain = PFN_vkDestroySwapchainKHR(sl->get_device_proc_proxy(vk_device, "vkDestroySwapchainKHR"));
+			PFN_vkGetSwapchainImagesKHR get_images = PFN_vkGetSwapchainImagesKHR(sl->get_device_proc_proxy(vk_device, "vkGetSwapchainImagesKHR"));
+			PFN_vkAcquireNextImageKHR acquire = PFN_vkAcquireNextImageKHR(sl->get_device_proc_proxy(vk_device, "vkAcquireNextImageKHR"));
+			PFN_vkQueuePresentKHR present = PFN_vkQueuePresentKHR(sl->get_device_proc_proxy(vk_device, "vkQueuePresentKHR"));
+			if (create_swapchain && destroy_swapchain && get_images && acquire && present) {
+				original_create_swapchain = device_functions.CreateSwapchainKHR;
+				original_destroy_swapchain = device_functions.DestroySwapchainKHR;
+				original_get_swapchain_images = device_functions.GetSwapchainImagesKHR;
+				original_acquire_next_image = device_functions.AcquireNextImageKHR;
+				original_queue_present = device_functions.QueuePresentKHR;
+				swapchain_functions_hooked = true;
+				device_functions.CreateSwapchainKHR = create_swapchain;
+				device_functions.DestroySwapchainKHR = destroy_swapchain;
+				device_functions.GetSwapchainImagesKHR = get_images;
+				device_functions.AcquireNextImageKHR = acquire;
+				device_functions.QueuePresentKHR = present;
+			} else {
+				WARN_PRINT("Streamline: the swapchain proxies are missing; DLSS and Reflex are off.");
+				sl->shutdown();
+			}
+		}
+	}
+#endif
+#ifdef FIDELITYFX_ENABLED
+	FidelityFXManager *ffx = FidelityFXManager::get_singleton();
+	if (ffx != nullptr && ffx->post_vulkan_device_init(physical_device, vk_device, (void *)functions.GetDeviceProcAddr)) {
+		upscaler_sdks_bound = true;
+	}
+#endif
+}
+
 Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDeviceQueueCreateInfo> &p_queue_create_info) {
 	TightLocalVector<const char *> enabled_extension_names;
 	enabled_extension_names.reserve(enabled_device_extension_names.size());
@@ -1538,6 +1635,28 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		}
 	}
 
+	VkPhysicalDeviceTimelineSemaphoreFeatures timeline_semaphore_features = {};
+	VkPhysicalDeviceDescriptorIndexingFeatures descriptor_indexing_features = {};
+#ifdef STREAMLINE_ENABLED
+	if (descriptor_indexing_support && StreamlineManager::get_singleton() != nullptr && StreamlineManager::get_singleton()->is_initialized() &&
+			!StreamlineManager::get_singleton()->is_available() && StreamlineManager::get_singleton()->requires_vulkan_feature("descriptorIndexing")) {
+		// Every descriptor indexing feature the GPU has (what Vulkan 1.2's `descriptorIndexing` stands for).
+		descriptor_indexing_features = descriptor_indexing_supported_features;
+		descriptor_indexing_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES;
+		descriptor_indexing_features.pNext = create_info_next;
+		create_info_next = &descriptor_indexing_features;
+		descriptor_indexing_enabled = true;
+	}
+	if (timeline_semaphore_support && StreamlineManager::get_singleton() != nullptr && StreamlineManager::get_singleton()->is_initialized() &&
+			!StreamlineManager::get_singleton()->is_available() && StreamlineManager::get_singleton()->requires_vulkan_feature("timelineSemaphore")) {
+		timeline_semaphore_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
+		timeline_semaphore_features.pNext = create_info_next;
+		timeline_semaphore_features.timelineSemaphore = VK_TRUE;
+		create_info_next = &timeline_semaphore_features;
+		timeline_semaphore_enabled = true;
+	}
+#endif
+
 	VkDeviceCreateInfo create_info = {};
 	create_info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
 	create_info.pNext = create_info_next;
@@ -1561,50 +1680,15 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		}
 	}
 
-#ifdef STREAMLINE_ENABLED
-	{
-		uint32_t gfx_family = 0;
-		uint32_t comp_family = 0;
-		bool found_gfx = false;
-		bool found_comp = false;
-		for (uint32_t i = 0; i < queue_family_properties.size(); i++) {
-			if (!found_gfx && (queue_family_properties[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && !queue_families[i].is_empty()) {
-				gfx_family = i;
-				found_gfx = true;
-			}
-			if (!found_comp && (queue_family_properties[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && !queue_families[i].is_empty()) {
-				comp_family = i;
-				found_comp = true;
-			}
-		}
-		if (!found_comp) {
-			comp_family = gfx_family;
-		}
-		context_driver->streamline_post_device_init(physical_device, vk_device, gfx_family, 0, comp_family, 0);
-	}
-#endif
-
 	const RenderingContextDriverVulkan::Functions &functions = context_driver->functions_get();
-#ifdef FIDELITYFX_ENABLED
-	{
-		bool sl_owns_swapchain = false;
-#ifdef STREAMLINE_ENABLED
-		StreamlineManager *sl_mgr = StreamlineManager::get_singleton();
-		sl_owns_swapchain = (sl_mgr != nullptr && sl_mgr->is_available() && sl_mgr->get_vk_get_instance_proc_addr() != nullptr);
-#endif
-		FidelityFXManager::get_singleton()->post_vulkan_device_init(
-				(void *)physical_device,
-				(void *)vk_device,
-				(void *)functions.GetDeviceProcAddr,
-				sl_owns_swapchain);
-	}
-#endif
 	if (functions.GetDeviceProcAddr != nullptr) {
 		device_functions.CreateSwapchainKHR = PFN_vkCreateSwapchainKHR(functions.GetDeviceProcAddr(vk_device, "vkCreateSwapchainKHR"));
 		device_functions.DestroySwapchainKHR = PFN_vkDestroySwapchainKHR(functions.GetDeviceProcAddr(vk_device, "vkDestroySwapchainKHR"));
 		device_functions.GetSwapchainImagesKHR = PFN_vkGetSwapchainImagesKHR(functions.GetDeviceProcAddr(vk_device, "vkGetSwapchainImagesKHR"));
 		device_functions.AcquireNextImageKHR = PFN_vkAcquireNextImageKHR(functions.GetDeviceProcAddr(vk_device, "vkAcquireNextImageKHR"));
 		device_functions.QueuePresentKHR = PFN_vkQueuePresentKHR(functions.GetDeviceProcAddr(vk_device, "vkQueuePresentKHR"));
+
+		_initialize_upscaler_sdks();
 
 		if (enabled_device_extension_names.has(VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME)) {
 			device_functions.CreateRenderPass2KHR = PFN_vkCreateRenderPass2KHR(functions.GetDeviceProcAddr(vk_device, "vkCreateRenderPass2KHR"));
@@ -3237,43 +3321,6 @@ void RenderingDeviceDriverVulkan::semaphore_free(SemaphoreID p_semaphore) {
 // ----- QUEUE FAMILY -----
 
 RDD::CommandQueueFamilyID RenderingDeviceDriverVulkan::command_queue_family_get(BitField<CommandQueueFamilyBits> p_cmd_queue_family_bits, RenderingContextDriver::SurfaceID p_surface) {
-	// Dedicated Vulkan DMA transfer queue prioritization:
-	// When only TRANSFER is requested (no graphics/compute/present), prefer a dedicated DMA transfer-only queue family
-	// so asynchronous buffer/texture uploads never stall the main graphics queue (falling back to graphics if none exists).
-	const bool wants_dedicated_transfer = (p_surface == 0) &&
-			(p_cmd_queue_family_bits == COMMAND_QUEUE_FAMILY_TRANSFER_BIT);
-	if (wants_dedicated_transfer) {
-		for (uint32_t i = 0; i < queue_family_properties.size(); i++) {
-			if (queue_families[i].is_empty()) {
-				continue;
-			}
-			const VkQueueFlags flags = queue_family_properties[i].queueFlags;
-			if ((flags & VK_QUEUE_TRANSFER_BIT) && !(flags & VK_QUEUE_GRAPHICS_BIT) && !(flags & VK_QUEUE_COMPUTE_BIT)) {
-				print_verbose(vformat("Vulkan: Selected dedicated DMA transfer queue family #%d (flags=0x%x) for async resource streaming.", i, uint32_t(flags)));
-				return CommandQueueFamilyID(i + 1);
-			}
-		}
-	}
-
-	// Dedicated Vulkan Async Compute queue prioritization:
-	// When COMPUTE is requested without graphics/present, prefer a dedicated compute-only queue family
-	// so compute dispatches can overlap with graphics passes on modern GPUs.
-	const bool wants_dedicated_compute = (p_surface == 0) &&
-			p_cmd_queue_family_bits.has_flag(COMMAND_QUEUE_FAMILY_COMPUTE_BIT) &&
-			!p_cmd_queue_family_bits.has_flag(COMMAND_QUEUE_FAMILY_GRAPHICS_BIT);
-	if (wants_dedicated_compute) {
-		for (uint32_t i = 0; i < queue_family_properties.size(); i++) {
-			if (queue_families[i].is_empty()) {
-				continue;
-			}
-			const VkQueueFlags flags = queue_family_properties[i].queueFlags;
-			if ((flags & VK_QUEUE_COMPUTE_BIT) && !(flags & VK_QUEUE_GRAPHICS_BIT)) {
-				print_verbose(vformat("Vulkan: Selected dedicated Async Compute queue family #%d (flags=0x%x) for parallel compute scheduling.", i, uint32_t(flags)));
-				return CommandQueueFamilyID(i + 1);
-			}
-		}
-	}
-
 	// Pick the queue with the least amount of bits that can fulfill the requirements.
 	VkQueueFlags picked_queue_flags = VK_QUEUE_FLAG_BITS_MAX_ENUM;
 	uint32_t picked_family_index = UINT_MAX;
@@ -7664,7 +7711,38 @@ RenderingDeviceDriverVulkan::RenderingDeviceDriverVulkan(RenderingContextDriverV
 	max_descriptor_sets_per_pool = GLOBAL_GET("rendering/rendering_device/vulkan/max_descriptors_per_pool");
 }
 
+void RenderingDeviceDriverVulkan::shutdown_external_sdks() {
+	// Streamline must shut down before the swapchains, surfaces and device it hooked are destroyed
+	// (NVIDIA's manual hooking guide); RenderingDevice::finalize() calls this with the GPU idle.
+	if (!upscaler_sdks_bound) {
+		return;
+	}
+#ifdef FIDELITYFX_ENABLED
+	if (FidelityFXManager::get_singleton() != nullptr) {
+		FidelityFXManager::get_singleton()->shutdown();
+	}
+#endif
+#ifdef STREAMLINE_ENABLED
+	if (StreamlineManager::get_singleton() != nullptr) {
+		StreamlineManager::get_singleton()->shutdown();
+	}
+#endif
+	// The swapchain handles Streamline's proxies returned are the real ones: the loader's functions take over.
+	if (swapchain_functions_hooked) {
+		device_functions.CreateSwapchainKHR = original_create_swapchain;
+		device_functions.DestroySwapchainKHR = original_destroy_swapchain;
+		device_functions.GetSwapchainImagesKHR = original_get_swapchain_images;
+		device_functions.AcquireNextImageKHR = original_acquire_next_image;
+		device_functions.QueuePresentKHR = original_queue_present;
+		swapchain_functions_hooked = false;
+	}
+	upscaler_sdks_bound = false;
+}
+
 RenderingDeviceDriverVulkan::~RenderingDeviceDriverVulkan() {
+	// Normally already done by RenderingDevice::finalize(); this covers a device that was never finalized.
+	shutdown_external_sdks();
+
 #if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
 	if (breadcrumb_buffer != BufferID()) {
 		buffer_free(breadcrumb_buffer);

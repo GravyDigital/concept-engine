@@ -44,6 +44,117 @@
 
 #include "modules/modules_enabled.gen.h"
 
+#if defined(STREAMLINE_ENABLED) || defined(FIDELITYFX_ENABLED)
+#ifdef STREAMLINE_ENABLED
+#include "modules/streamline/streamline_manager.h"
+#endif
+#ifdef FIDELITYFX_ENABLED
+#include "modules/fidelityfx/fidelityfx_manager.h"
+#endif
+
+namespace {
+
+// Vulkan usage flags of an RD texture, matching RenderingDeviceDriverVulkan::texture_create().
+uint32_t _rd_texture_vk_usage(RID p_texture) {
+	const uint64_t bits = RD::get_singleton()->texture_get_format(p_texture).usage_bits;
+	uint32_t usage = 0;
+	if (bits & RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT) {
+		usage |= 0x01; // TRANSFER_SRC
+	}
+	if (bits & (RD::TEXTURE_USAGE_CAN_COPY_TO_BIT | RD::TEXTURE_USAGE_CAN_UPDATE_BIT)) {
+		usage |= 0x02; // TRANSFER_DST
+	}
+	if (bits & RD::TEXTURE_USAGE_SAMPLING_BIT) {
+		usage |= 0x04;
+	}
+	if (bits & RD::TEXTURE_USAGE_STORAGE_BIT) {
+		usage |= 0x08;
+	}
+	if (bits & RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT) {
+		usage |= 0x10;
+	}
+	if (bits & (RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_DEPTH_RESOLVE_ATTACHMENT_BIT)) {
+		usage |= 0x20;
+	}
+	if (bits & RD::TEXTURE_USAGE_INPUT_ATTACHMENT_BIT) {
+		usage |= 0x80;
+	}
+	return usage;
+}
+
+// The engine never tells an upscaler about camera cuts, so detect them: a jump of more than 5 m or a turn
+// of more than ~75 degrees in one frame drops the history instead of smearing the old view over the new one.
+bool _upscaler_camera_cut(const RenderSceneDataRD *p_scene_data) {
+	const Transform3D &cur = p_scene_data->cam_transform;
+	const Transform3D &prev = p_scene_data->prev_cam_transform;
+	if (cur.origin.distance_squared_to(prev.origin) > 25.0f) {
+		return true;
+	}
+	const Vector3 cur_fwd = -cur.basis.get_column(2).normalized();
+	const Vector3 prev_fwd = -prev.basis.get_column(2).normalized();
+	return cur_fwd.dot(prev_fwd) < 0.25f;
+}
+
+// Same reprojection the stock FSR 2.2 path uses to fill in sky / unwritten motion vectors.
+Projection _upscaler_reprojection(const RenderSceneDataRD *p_scene_data) {
+	Projection correction;
+	correction.set_depth_correction(true, true, false);
+	return (correction * p_scene_data->prev_cam_projection) * p_scene_data->prev_cam_transform.affine_inverse() * p_scene_data->cam_transform * (correction * p_scene_data->cam_projection).inverse();
+}
+
+float _upscaler_fovy_rad(const Projection &p_projection) {
+	const real_t fov = p_projection.get_fov();
+	const real_t aspect = p_projection.get_aspect();
+	return Math::deg_to_rad(float(p_projection.get_fovy(fov, 1.0 / aspect)));
+}
+
+#ifdef STREAMLINE_ENABLED
+void _dlss_driver_callback(RenderingDeviceDriver *p_driver, RDD::CommandBufferID p_command_buffer, void *p_userdata) {
+	StreamlineManager::DLSSDispatchParams *params = static_cast<StreamlineManager::DLSSDispatchParams *>(p_userdata);
+	params->vk_command_buffer = reinterpret_cast<void *>(p_driver->command_buffer_get_native_handle(p_command_buffer));
+	StreamlineManager *sl = StreamlineManager::get_singleton();
+	if (sl != nullptr) {
+		sl->evaluate_dlss(*params);
+	}
+	memdelete(params);
+}
+
+void _fill_sl_image(StreamlineManager::VulkanImageResource &r_dst, RID p_texture, const Size2i &p_size, uint32_t p_layout) {
+	RD *rd = RD::get_singleton();
+	r_dst.vk_image = reinterpret_cast<void *>(rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE, p_texture, 0));
+	r_dst.vk_image_view = reinterpret_cast<void *>(rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE_VIEW, p_texture, 0));
+	r_dst.vk_format = uint32_t(rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE_DATA_FORMAT, p_texture, 0));
+	r_dst.vk_layout = p_layout;
+	r_dst.vk_usage = _rd_texture_vk_usage(p_texture);
+	r_dst.width = uint32_t(p_size.x);
+	r_dst.height = uint32_t(p_size.y);
+}
+#endif
+
+#ifdef FIDELITYFX_ENABLED
+void _fsr3_driver_callback(RenderingDeviceDriver *p_driver, RDD::CommandBufferID p_command_buffer, void *p_userdata) {
+	FidelityFXManager::FSR3DispatchParams *params = static_cast<FidelityFXManager::FSR3DispatchParams *>(p_userdata);
+	params->vk_command_buffer = reinterpret_cast<void *>(p_driver->command_buffer_get_native_handle(p_command_buffer));
+	FidelityFXManager *ffx = FidelityFXManager::get_singleton();
+	if (ffx != nullptr) {
+		ffx->evaluate_fsr3(*params);
+	}
+	memdelete(params);
+}
+
+void _fill_ffx_image(FidelityFXManager::VulkanImageResource &r_dst, RID p_texture, const Size2i &p_size) {
+	RD *rd = RD::get_singleton();
+	r_dst.vk_image = reinterpret_cast<void *>(rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE, p_texture, 0));
+	r_dst.vk_format = uint32_t(rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE_DATA_FORMAT, p_texture, 0));
+	r_dst.vk_usage = _rd_texture_vk_usage(p_texture);
+	r_dst.width = uint32_t(p_size.x);
+	r_dst.height = uint32_t(p_size.y);
+}
+#endif
+
+} // namespace
+#endif // STREAMLINE_ENABLED || FIDELITYFX_ENABLED
+
 #ifdef MODULE_TEXTURE_STREAMING_ENABLED
 #include "modules/texture_streaming/texture_streaming.h"
 #endif
@@ -1608,18 +1719,7 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 	p_render_data->directional_shadows.clear();
 	p_render_data->contact_shadows.clear();
 
-	const bool opt_in_contact_shadows = ProjectSettings::get_singleton() && bool(ProjectSettings::get_singleton()->get_setting("rendering/shadows/directional_shadow/contact_shadows", false));
-	const bool opt_in_cache_static_shadows = ProjectSettings::get_singleton() && bool(ProjectSettings::get_singleton()->get_setting("rendering/shadows/directional_shadow/cache_static_casters", false));
-	const bool opt_in_throttle_far_cascades = ProjectSettings::get_singleton() && bool(ProjectSettings::get_singleton()->get_setting("rendering/shadows/directional_shadow/throttle_far_cascades", false));
-	const bool opt_in_conservative_micro_cull = ProjectSettings::get_singleton() && bool(ProjectSettings::get_singleton()->get_setting("rendering/mesh_lod/conservative_micro_cull", true));
-
 	float lod_distance_multiplier = p_render_data->scene_data->cam_projection.get_lod_multiplier();
-	bool split_static_shadow_hit = false;
-	bool use_split_static_shadow_cache = false;
-	LocalVector<bool> dir_cascade_update;
-	PagedArrayPool<RenderGeometryInstance *> split_shadow_pool;
-	LocalVector<PagedArray<RenderGeometryInstance *>> split_static_instances;
-	LocalVector<PagedArray<RenderGeometryInstance *>> split_dynamic_instances;
 	{
 		for (int i = 0; i < p_render_data->render_shadow_count; i++) {
 			RID li = p_render_data->render_shadows[i].light;
@@ -1629,8 +1729,8 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 				p_render_data->directional_shadows.push_back(i);
 
 				if (rb_data.is_valid() && ss_effects) {
-					// Add contact shadows to be processed (stock per-light toggle OR opt-in global directional contact shadows).
-					if (p_render_data->render_shadows[i].pass == 0 && (opt_in_contact_shadows || light_storage->light_get_allow_contact_shadows(base))) {
+					// Add contact shadows to be processed
+					if (p_render_data->render_shadows[i].pass == 0 && light_storage->light_get_allow_contact_shadows(base)) {
 						// Contact shadows only need one pass
 						p_render_data->contact_shadows.push_back(i);
 					}
@@ -1654,169 +1754,8 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 		if (p_render_data->directional_shadows.size()) {
 			//open the pass for directional shadows
 			light_storage->update_directional_shadow_atlas();
-
-			// Opt-in true split static/dynamic directional shadow cascade cache:
-			// Partition casters into static map geometry vs dynamic objects (animated skeletons, moving transforms, particles).
-			// Cache static-only depth into a dedicated atlas texture and blit + overlay only dynamic casters on cache hits.
-			if (opt_in_cache_static_shadows && light_storage->directional_shadow_get_size() > 0) {
-				light_storage->directional_shadow_ensure_static_cache();
-				if (light_storage->directional_shadow_get_static_cache_texture().is_valid()) {
-					use_split_static_shadow_cache = true;
-					const uint32_t dir_count = p_render_data->directional_shadows.size();
-					split_static_instances.resize(dir_count);
-					split_dynamic_instances.resize(dir_count);
-
-					static uint64_t last_static_shadow_hash = 0;
-					static int last_static_atlas_size = 0;
-					int atlas_size = light_storage->directional_shadow_get_size();
-					uint64_t h = hash_murmur3_one_32(dir_count);
-					h = hash_murmur3_one_32(uint32_t(atlas_size), h);
-
-					for (uint32_t i = 0; i < dir_count; i++) {
-						const RenderShadowData &rsd = p_render_data->render_shadows[p_render_data->directional_shadows[i]];
-						split_static_instances[i].set_page_pool(&split_shadow_pool);
-						split_dynamic_instances[i].set_page_pool(&split_shadow_pool);
-
-						// Conservative sub-texel shadow caster culling for far cascades (pass >= 1):
-						// Skip casters whose world bounding diameter is < 0.75 of a single shadow texel (invisible).
-						float min_caster_diam_sq = 0.0f;
-						if (opt_in_conservative_micro_cull && rsd.pass >= 1) {
-							const Projection &lp = light_storage->light_instance_get_shadow_camera(rsd.light, rsd.pass);
-							const float ortho_w = 2.0f / MAX(Math::abs(lp.columns[0][0]), 1e-5f);
-							const float cascade_px = MAX(float(atlas_size) * 0.5f, 256.0f);
-							const float min_diam = (ortho_w / cascade_px) * 0.75f;
-							min_caster_diam_sq = min_diam * min_diam;
-						}
-
-						const uint32_t inst_count = rsd.instances.size();
-						for (uint32_t j = 0; j < inst_count; j++) {
-							GeometryInstanceForwardClustered *ginst = static_cast<GeometryInstanceForwardClustered *>(rsd.instances[j]);
-							if (min_caster_diam_sq > 0.0f && ginst != nullptr) {
-								if (ginst->transformed_aabb.size.length_squared() < min_caster_diam_sq) {
-									continue;
-								}
-							}
-							const bool is_dynamic = ginst == nullptr ||
-									(ginst->data != nullptr && (ginst->data->skeleton.is_valid() || ginst->data->base_type == RSE::INSTANCE_PARTICLES)) ||
-									ginst->transform_status != GeometryInstanceForwardClustered::TransformStatus::NONE ||
-									ginst->prev_transform != ginst->transform;
-							if (is_dynamic) {
-								split_dynamic_instances[i].push_back(rsd.instances[j]);
-							} else {
-								split_static_instances[i].push_back(rsd.instances[j]);
-							}
-						}
-
-						h = hash_murmur3_one_64(rsd.light.get_id(), h);
-						h = hash_murmur3_one_32(uint32_t(rsd.pass), h);
-						h = hash_murmur3_one_32(uint32_t(split_static_instances[i].size()), h);
-						const Transform3D &lt = light_storage->light_instance_get_shadow_transform(rsd.light, rsd.pass);
-						h = hash_murmur3_one_float(lt.origin.x, h);
-						h = hash_murmur3_one_float(lt.origin.y, h);
-						h = hash_murmur3_one_float(lt.origin.z, h);
-						h = hash_murmur3_one_float(lt.basis.rows[2].x, h);
-						h = hash_murmur3_one_float(lt.basis.rows[2].y, h);
-						h = hash_murmur3_one_float(lt.basis.rows[2].z, h);
-					}
-
-					dir_cascade_update.resize(dir_count);
-					static uint64_t shadow_throttle_frame = 0;
-					shadow_throttle_frame++;
-
-					if (h == last_static_shadow_hash && atlas_size == last_static_atlas_size) {
-						split_static_shadow_hit = true;
-						bool blit_full_atlas = !opt_in_throttle_far_cascades;
-						for (uint32_t i = 0; i < dir_count; i++) {
-							const RenderShadowData &rsd = p_render_data->render_shadows[p_render_data->directional_shadows[i]];
-							bool update_this = true;
-							if (opt_in_throttle_far_cascades) {
-								if (rsd.pass == 2) {
-									update_this = ((shadow_throttle_frame & 1u) == 0u);
-								} else if (rsd.pass >= 3) {
-									update_this = ((shadow_throttle_frame & 3u) == 0u);
-								}
-							}
-							dir_cascade_update[i] = update_this;
-							if (!update_this) {
-								blit_full_atlas = false;
-							}
-						}
-
-						if (blit_full_atlas) {
-							// Blit entire cached static-only depth buffer onto active directional shadow atlas (~0.02 ms).
-							RD::get_singleton()->texture_copy(
-									light_storage->directional_shadow_get_static_cache_texture(),
-									light_storage->directional_shadow_get_texture(),
-									Vector3(0, 0, 0),
-									Vector3(0, 0, 0),
-									Vector3(atlas_size, atlas_size, 1),
-									0, 0, 0, 0);
-						} else {
-							// Blit ONLY dirty cascade sub-rects so throttled far cascades (2 & 3) retain
-							// their previous static + dynamic shadow depth without flickering.
-							for (uint32_t i = 0; i < dir_count; i++) {
-								if (!dir_cascade_update[i]) {
-									continue;
-								}
-								const RenderShadowData &rsd = p_render_data->render_shadows[p_render_data->directional_shadows[i]];
-								RID base = light_storage->light_instance_get_base_light(rsd.light);
-								Rect2i rect = light_storage->light_instance_get_directional_rect(rsd.light);
-								if (rect.size.width <= 0 || rect.size.height <= 0) {
-									// Fallback to full blit if light rect isn't initialized yet.
-									RD::get_singleton()->texture_copy(
-											light_storage->directional_shadow_get_static_cache_texture(),
-											light_storage->directional_shadow_get_texture(),
-											Vector3(0, 0, 0),
-											Vector3(0, 0, 0),
-											Vector3(atlas_size, atlas_size, 1),
-											0, 0, 0, 0);
-									for (uint32_t k = 0; k < dir_count; k++) {
-										dir_cascade_update[k] = true;
-									}
-									break;
-								}
-								RSE::LightDirectionalShadowMode smode = light_storage->light_directional_get_shadow_mode(base);
-								if (smode == RSE::LIGHT_DIRECTIONAL_SHADOW_PARALLEL_4_SPLITS) {
-									rect.size.width /= 2;
-									rect.size.height /= 2;
-									if (rsd.pass == 1) {
-										rect.position.x += rect.size.width;
-									} else if (rsd.pass == 2) {
-										rect.position.y += rect.size.height;
-									} else if (rsd.pass == 3) {
-										rect.position += rect.size;
-									}
-								} else if (smode == RSE::LIGHT_DIRECTIONAL_SHADOW_PARALLEL_2_SPLITS) {
-									rect.size.height /= 2;
-									if (rsd.pass > 0) {
-										rect.position.y += rect.size.height;
-									}
-								}
-								RD::get_singleton()->texture_copy(
-										light_storage->directional_shadow_get_static_cache_texture(),
-										light_storage->directional_shadow_get_texture(),
-										Vector3(rect.position.x, rect.position.y, 0),
-										Vector3(rect.position.x, rect.position.y, 0),
-										Vector3(rect.size.width, rect.size.height, 1),
-										0, 0, 0, 0);
-							}
-						}
-					} else {
-						for (uint32_t i = 0; i < dir_count; i++) {
-							dir_cascade_update[i] = true;
-						}
-						last_static_shadow_hash = h;
-						last_static_atlas_size = atlas_size;
-						RD::get_singleton()->draw_list_begin(light_storage->direction_shadow_get_fb(), RD::DRAW_CLEAR_DEPTH, Vector<Color>(), 0.0f);
-						RD::get_singleton()->draw_list_end();
-					}
-				}
-			}
-
-			if (!use_split_static_shadow_cache) {
-				RD::get_singleton()->draw_list_begin(light_storage->direction_shadow_get_fb(), RD::DRAW_CLEAR_DEPTH, Vector<Color>(), 0.0f);
-				RD::get_singleton()->draw_list_end();
-			}
+			RD::get_singleton()->draw_list_begin(light_storage->direction_shadow_get_fb(), RD::DRAW_CLEAR_DEPTH, Vector<Color>(), 0.0f);
+			RD::get_singleton()->draw_list_end();
 		}
 	}
 
@@ -1835,37 +1774,11 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 
 	//prepare shadow rendering
 	if (render_shadows) {
-		if (use_split_static_shadow_cache && !split_static_shadow_hit) {
-			// 1. Render static-only casters into directional shadow atlas and snapshot into static_cache_depth.
-			_render_shadow_begin();
-			for (uint32_t i = 0; i < p_render_data->directional_shadows.size(); i++) {
-				_render_shadow_pass(p_render_data->render_shadows[p_render_data->directional_shadows[i]].light, p_render_data->shadow_atlas, p_render_data->render_shadows[p_render_data->directional_shadows[i]].pass, split_static_instances[i], lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, false, i == p_render_data->directional_shadows.size() - 1, false, p_render_data->render_info, viewport_size, p_render_data->scene_data->cam_transform);
-			}
-			_render_shadow_process();
-
-			int atlas_size = light_storage->directional_shadow_get_size();
-			RD::get_singleton()->texture_copy(
-					light_storage->directional_shadow_get_texture(),
-					light_storage->directional_shadow_get_static_cache_texture(),
-					Vector3(0, 0, 0),
-					Vector3(0, 0, 0),
-					Vector3(atlas_size, atlas_size, 1),
-					0, 0, 0, 0);
-		}
-
 		_render_shadow_begin();
 
-		//render directional shadows (dynamic-only overlay when split cache is active, full pass otherwise)
+		//render directional shadows
 		for (uint32_t i = 0; i < p_render_data->directional_shadows.size(); i++) {
-			if (use_split_static_shadow_cache && split_static_shadow_hit && i < dir_cascade_update.size() && !dir_cascade_update[i]) {
-				continue;
-			}
-			const PagedArray<RenderGeometryInstance *> &dir_insts = use_split_static_shadow_cache
-					? split_dynamic_instances[i]
-					: p_render_data->render_shadows[p_render_data->directional_shadows[i]].instances;
-			if (dir_insts.size() > 0) {
-				_render_shadow_pass(p_render_data->render_shadows[p_render_data->directional_shadows[i]].light, p_render_data->shadow_atlas, p_render_data->render_shadows[p_render_data->directional_shadows[i]].pass, dir_insts, lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, false, i == p_render_data->directional_shadows.size() - 1, false, p_render_data->render_info, viewport_size, p_render_data->scene_data->cam_transform);
-			}
+			_render_shadow_pass(p_render_data->render_shadows[p_render_data->directional_shadows[i]].light, p_render_data->shadow_atlas, p_render_data->render_shadows[p_render_data->directional_shadows[i]].pass, p_render_data->render_shadows[p_render_data->directional_shadows[i]].instances, lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, false, i == p_render_data->directional_shadows.size() - 1, false, p_render_data->render_info, viewport_size, p_render_data->scene_data->cam_transform);
 		}
 		//render positional shadows
 		for (uint32_t i = 0; i < p_render_data->shadows.size(); i++) {
@@ -1908,7 +1821,7 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 			}
 		}
 
-		if (p_use_sscs || (opt_in_contact_shadows && !p_render_data->contact_shadows.is_empty())) {
+		if (p_use_sscs) {
 			_process_sscs(rb, p_render_data->scene_data->view_projection, p_render_data->scene_data->cam_transform, p_render_data->contact_shadows, p_render_data->render_shadows, p_render_data->scene_data->taa_frame_count);
 		}
 
@@ -2824,6 +2737,99 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			}
 
 			RD::get_singleton()->draw_command_end_label();
+		} else if (scale_type == SCALE_DLSS || scale_type == SCALE_FSR3) {
+#if defined(STREAMLINE_ENABLED) || defined(FIDELITYFX_ENABLED)
+			RD *rd = RD::get_singleton();
+			const RenderSceneDataRD *scene_data = p_render_data->scene_data;
+			const Size2i internal_size = rb->get_internal_size();
+			const Size2i target_size = rb->get_target_size();
+			// Godot's TAA jitter is in NDC; the SDKs want pixels (same as the stock FSR 2.2 path).
+			const Vector2 jitter = scene_data->taa_jitter * Vector2(internal_size) * 0.5f;
+			const bool reset = _upscaler_camera_cut(scene_data);
+			const uint32_t viewport_id = rb->get_upscaler_viewport_id();
+
+			// Single-view only (stereo viewports are switched to FSR 2.2 in RendererViewport).
+			// No reactive mask: Godot's is an alpha-swizzled view of the color image, which FSR 3.1 would read
+			// as the red channel, and DLSS does not need one.
+			RID color_in = rb->get_internal_texture(0);
+			RID color_out = rb->get_upscaled_texture(0);
+			RID depth = rb->get_depth_texture(0);
+			RID velocity = rb->get_velocity_buffer(false, 0);
+
+			if (color_in.is_valid() && color_out.is_valid() && depth.is_valid() && velocity.is_valid()) {
+				// Sky and other pixels without geometry carry (-1, -1); give them the camera's motion like FSR 2.2 does.
+				if (_render_buffers_can_be_storage()) {
+					copy_effects->derive_invalid_motion_vectors(velocity, depth, _upscaler_reprojection(scene_data), internal_size);
+				}
+
+				LocalVector<RD::CallbackResource> resources;
+				resources.push_back({ color_in, RD::CALLBACK_RESOURCE_TYPE_TEXTURE, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE });
+				resources.push_back({ color_out, RD::CALLBACK_RESOURCE_TYPE_TEXTURE, RD::CALLBACK_RESOURCE_USAGE_STORAGE_IMAGE_READ_WRITE });
+				resources.push_back({ depth, RD::CALLBACK_RESOURCE_TYPE_TEXTURE, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE });
+				resources.push_back({ velocity, RD::CALLBACK_RESOURCE_TYPE_TEXTURE, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE });
+
+#ifdef STREAMLINE_ENABLED
+				if (scale_type == SCALE_DLSS) {
+					rd->draw_command_begin_label(rb->get_scaling_3d_mode() == RSE::VIEWPORT_SCALING_3D_MODE_DLAA ? "DLAA" : "DLSS");
+					RENDER_TIMESTAMP("DLSS");
+					// VkImageLayout: SHADER_READ_ONLY_OPTIMAL = 5, GENERAL = 1 (what the callback usages above transition to).
+					StreamlineManager::DLSSDispatchParams *params = memnew(StreamlineManager::DLSSDispatchParams);
+					params->viewport_id = viewport_id;
+					params->is_dlaa = rb->get_scaling_3d_mode() == RSE::VIEWPORT_SCALING_3D_MODE_DLAA;
+					params->reset = reset;
+					params->orthographic = scene_data->cam_orthogonal;
+					params->z_near = scene_data->z_near;
+					params->z_far = scene_data->z_far;
+					params->fovy_rad = _upscaler_fovy_rad(scene_data->cam_projection);
+					params->aspect = float(scene_data->cam_projection.get_aspect());
+					params->jitter_pixels = jitter;
+					params->render_size = internal_size;
+					params->output_size = target_size;
+					params->cam_transform = scene_data->cam_transform;
+					params->prev_cam_transform = scene_data->prev_cam_transform;
+					params->cam_projection = scene_data->cam_projection;
+					params->prev_cam_projection = scene_data->prev_cam_projection;
+					params->frame_token = StreamlineManager::get_singleton()->get_render_frame_token();
+					_fill_sl_image(params->color_in, color_in, internal_size, 5);
+					_fill_sl_image(params->color_out, color_out, target_size, 1);
+					_fill_sl_image(params->depth, depth, internal_size, 5);
+					_fill_sl_image(params->motion_vectors, velocity, internal_size, 5);
+					if (rd->driver_callback_add(_dlss_driver_callback, params, resources) != OK) {
+						memdelete(params);
+					}
+					rd->draw_command_end_label();
+				}
+#endif
+#ifdef FIDELITYFX_ENABLED
+				if (scale_type == SCALE_FSR3) {
+					rd->draw_command_begin_label("FSR 3.1");
+					RENDER_TIMESTAMP("FSR 3.1");
+					// Creates (or re-creates after a resize) the context here, never while recording.
+					FidelityFXManager::get_singleton()->prepare_viewport(viewport_id, internal_size, target_size);
+					FidelityFXManager::FSR3DispatchParams *params = memnew(FidelityFXManager::FSR3DispatchParams);
+					params->viewport_id = viewport_id;
+					params->reset = reset;
+					params->sharpness = CLAMP(1.0f - (rb->get_fsr_sharpness() / 2.0f), 0.0f, 1.0f);
+					params->enable_sharpening = params->sharpness > 0.0f;
+					params->delta_time_ms = float(time_step * 1000.0);
+					params->z_near = scene_data->z_near;
+					params->z_far = scene_data->z_far;
+					params->fovy_rad = _upscaler_fovy_rad(scene_data->cam_projection);
+					params->jitter_pixels = jitter;
+					params->render_size = internal_size;
+					params->output_size = target_size;
+					_fill_ffx_image(params->color_in, color_in, internal_size);
+					_fill_ffx_image(params->color_out, color_out, target_size);
+					_fill_ffx_image(params->depth, depth, internal_size);
+					_fill_ffx_image(params->motion_vectors, velocity, internal_size);
+					if (rd->driver_callback_add(_fsr3_driver_callback, params, resources) != OK) {
+						memdelete(params);
+					}
+					rd->draw_command_end_label();
+				}
+#endif
+			}
+#endif
 		} else if (scale_type == SCALE_MFX) {
 #ifdef METAL_MFXTEMPORAL_ENABLED
 			bool reset = rb_data->ensure_mfx_temporal(mfx_temporal_effect);

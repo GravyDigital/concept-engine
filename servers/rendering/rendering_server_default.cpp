@@ -77,6 +77,16 @@ void RenderingServerDefault::request_frame_drawn_callback(const Callable &p_call
 	frame_drawn_callbacks.push_back(p_callable);
 }
 
+#ifdef STREAMLINE_ENABLED
+void RenderingServerDefault::_draw_streamline(bool p_swap_buffers, double frame_step, void *p_frame_token) {
+	// Render thread: this frame's DLSS / Reflex work belongs to the token the main thread used for it.
+	StreamlineManager *sl = StreamlineManager::get_singleton();
+	sl->begin_render_frame(p_frame_token);
+	sl->render_marker(StreamlineManager::MARKER_RENDERSUBMIT_START);
+	_draw(p_swap_buffers, frame_step);
+}
+#endif
+
 void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 	GodotProfileZoneGroupedFirst(_profile_zone, "rasterizer->begin_frame");
 	RSG::rasterizer->begin_frame(frame_step);
@@ -117,18 +127,20 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 
 	GodotProfileZoneGrouped(_profile_zone, "rasterizer->end_frame");
 #ifdef STREAMLINE_ENABLED
-	if (p_swap_buffers && StreamlineManager::get_singleton()->get_reflex_mode() > 0) {
-		StreamlineManager::get_singleton()->set_reflex_marker(StreamlineManager::MARKER_PRESENT_START);
+	StreamlineManager *sl = StreamlineManager::get_singleton();
+	const bool sl_markers = sl != nullptr && sl->is_reflex_supported();
+	if (sl_markers) {
+		sl->render_marker(StreamlineManager::MARKER_RENDERSUBMIT_END);
+		if (p_swap_buffers) {
+			sl->render_marker(StreamlineManager::MARKER_PRESENT_START);
+		}
 	}
-#endif
 	RSG::rasterizer->end_frame(p_swap_buffers);
-#ifdef STREAMLINE_ENABLED
-	if (p_swap_buffers && StreamlineManager::get_singleton()->get_reflex_mode() > 0) {
-		StreamlineManager::get_singleton()->set_reflex_marker(StreamlineManager::MARKER_PRESENT_END);
+	if (sl_markers && p_swap_buffers) {
+		sl->render_marker(StreamlineManager::MARKER_PRESENT_END);
 	}
-	if (p_swap_buffers && StreamlineManager::get_singleton()->get_dlss_g_mode() > 0) {
-		StreamlineManager::get_singleton()->poll_dlss_g_state(0);
-	}
+#else
+	RSG::rasterizer->end_frame(p_swap_buffers);
 #endif
 
 #ifndef XR_DISABLED
@@ -284,6 +296,13 @@ void RenderingServerDefault::_finish() {
 	RSG::canvas->finalize();
 	memdelete(RSG::canvas);
 	RSG::rasterizer->finalize();
+#ifdef RD_ENABLED
+	// Every viewport's upscaler resources are freed by now, and every swapchain still exists:
+	// Streamline has to shut down here, before the DisplayServer destroys them.
+	if (RenderingDevice::get_singleton() != nullptr) {
+		RenderingDevice::get_singleton()->shutdown_external_sdks();
+	}
+#endif
 	memdelete(RSG::viewport);
 	memdelete(RSG::rasterizer);
 	memdelete(RSG::scene);
@@ -314,6 +333,14 @@ void RenderingServerDefault::finish() {
 			server_task_id = WorkerThreadPool::INVALID_TASK_ID;
 		}
 		server_thread = Thread::MAIN_ID;
+#ifdef RD_ENABLED
+		// The render thread is gone: give the RenderingDevice back to the main thread, which frees the
+		// swapchains and deletes the device. Without this its finalize() fails the render-thread check and
+		// is skipped (stock 4.8 RC 2 bug with a separate render thread).
+		if (RenderingDevice::get_singleton() != nullptr) {
+			RenderingDevice::get_singleton()->make_current();
+		}
+#endif
 	} else {
 		_finish();
 	}
@@ -464,6 +491,19 @@ void RenderingServerDefault::draw(bool p_present, double frame_step) {
 	// Needs to be done before changes is reset to 0, to not force the editor to redraw.
 	RS::get_singleton()->emit_signal(SNAME("frame_pre_draw"));
 	changes = 0;
+#ifdef STREAMLINE_ENABLED
+	StreamlineManager *sl = StreamlineManager::get_singleton();
+	if (sl != nullptr && sl->is_available()) {
+		sl->end_simulation();
+		void *frame_token = sl->get_main_frame_token();
+		if (create_thread) {
+			command_queue.push(this, &RenderingServerDefault::_draw_streamline, p_present, frame_step, frame_token);
+		} else {
+			_draw_streamline(p_present, frame_step, frame_token);
+		}
+		return;
+	}
+#endif
 	if (create_thread) {
 		command_queue.push(this, &RenderingServerDefault::_draw, p_present, frame_step);
 	} else {

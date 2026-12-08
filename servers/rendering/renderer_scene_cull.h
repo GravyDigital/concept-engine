@@ -1379,6 +1379,7 @@ public:
 	PASS1RC(RID, environment_get_color_correction, RID)
 
 	PASS3R(Ref<Image>, environment_bake_panorama, RID, bool, const Size2i &)
+	virtual PackedFloat32Array sdfgi_sample(const Ref<RenderSceneBuffers> &p_render_buffers, const Vector3 &p_origin, const PackedFloat32Array &p_points, int p_mode, int p_min_cascade) override { return scene_render->sdfgi_sample(p_render_buffers, p_origin, p_points, p_mode, p_min_cascade); }
 
 	PASS3(screen_space_roughness_limiter_set_active, bool, float, float)
 	PASS1(sub_surface_scattering_set_quality, RSE::SubSurfaceScatteringQuality)

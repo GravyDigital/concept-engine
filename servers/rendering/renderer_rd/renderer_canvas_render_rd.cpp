@@ -2996,6 +2996,11 @@ void RendererCanvasRenderRD::_canvas_texture_invalidation_callback(bool p_delete
 	KeyValue<RID, TightLocalVector<RID>> *kv = static_cast<KeyValue<RID, TightLocalVector<RID>> *>(p_userdata);
 	RD *rd = RD::get_singleton();
 	for (RID rid : kv->value) {
+		// The uniform set may already be gone: the RD frees it with its textures, and the
+		// rid_set_to_uniform_set cache frees it on eviction, without removing it from this list.
+		if (!rd->uniform_set_is_valid(rid)) {
+			continue;
+		}
 		// The invalidation callback will also take care of clearing rid_set_to_uniform_set cache.
 		rd->free_rid(rid);
 	}
