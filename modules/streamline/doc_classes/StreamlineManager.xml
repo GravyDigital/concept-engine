@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <class name="StreamlineManager" inherits="Object" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
 	<brief_description>
-		Concept Engine: NVIDIA Streamline (DLSS / DLAA and Reflex).
+		Concept Engine: NVIDIA Streamline (DLSS / DLAA, Reflex and DLSS Frame Generation).
 	</brief_description>
 	<description>
 		Engine singleton of the Concept Engine (not in stock Godot: check [code]Engine.has_singleton("StreamlineManager")[/code] first). Streamline loads at startup only for a project that sets [member ProjectSettings.rendering/scaling_3d/nvidia_streamline], on a machine with an NVIDIA GPU, with the signed Streamline DLLs next to the executable. Otherwise every query returns [code]false[/code] and [constant Viewport.SCALING_3D_MODE_DLSS] / [constant Viewport.SCALING_3D_MODE_DLAA] fall back to FSR 2.2.
@@ -20,6 +20,24 @@
 			<return type="int" />
 			<description>
 				Returns the DLSS preset (see [method set_dlss_preset]).
+			</description>
+		</method>
+		<method name="get_frame_generation" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the frame generation multiplier asked for with [method set_frame_generation] ([code]0[/code] off).
+			</description>
+		</method>
+		<method name="get_frame_generation_max" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the highest frame generation multiplier this GPU allows ([code]2[/code] on RTX 40, [code]4[/code] on RTX 50), or [code]0[/code] without frame generation.
+			</description>
+		</method>
+		<method name="get_frame_generation_status" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns Streamline's frame generation status while it runs ([code]0[/code] OK, otherwise a [code]sl::DLSSGStatus[/code] failure bit), or [code]-1[/code] when it isn't running.
 			</description>
 		</method>
 		<method name="get_reflex_mode" qualifiers="const">
@@ -46,10 +64,29 @@
 				Returns [code]true[/code] when DLSS and DLAA can be used.
 			</description>
 		</method>
+		<method name="is_frame_generation_active" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] when frame generation ran last frame without errors.
+			</description>
+		</method>
+		<method name="is_frame_generation_supported" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] when DLSS Frame Generation was loaded at startup ([member ProjectSettings.rendering/scaling_3d/nvidia_frame_generation]) and this GPU can run it (RTX 40 or newer).
+			</description>
+		</method>
 		<method name="is_reflex_supported" qualifiers="const">
 			<return type="bool" />
 			<description>
 				Returns [code]true[/code] when NVIDIA Reflex can be used.
+			</description>
+		</method>
+		<method name="set_frame_generation">
+			<return type="int" />
+			<param index="0" name="multiplier" type="int" />
+			<description>
+				Switches DLSS Frame Generation at any time, no restart: [code]0[/code] off, [code]2[/code] / [code]3[/code] / [code]4[/code] for 2x / 3x / 4x (clamped to [method get_frame_generation_max]). It runs only while a 3D view draws with [constant Viewport.SCALING_3D_MODE_DLSS] or [constant Viewport.SCALING_3D_MODE_DLAA], and turns Reflex on while it runs (the mode from [method apply_reflex_mode] comes back when it stops). Off frees its GPU memory. Returns the multiplier set ([code]0[/code] when frame generation isn't supported).
 			</description>
 		</method>
 		<method name="set_dlss_preset">

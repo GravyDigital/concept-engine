@@ -51,21 +51,48 @@ RenderingContextDriverVulkanWindows::~RenderingContextDriverVulkanWindows() {
 	// Does nothing.
 }
 
+VkSurfaceKHR RenderingContextDriverVulkanWindows::_create_win32_surface(const WindowPlatformData &p_wpd) {
+	VkWin32SurfaceCreateInfoKHR create_info = {};
+	create_info.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
+	create_info.hinstance = p_wpd.instance;
+	create_info.hwnd = p_wpd.window;
+
+	PFN_vkCreateWin32SurfaceKHR create_fn = streamline_create_surface_fn != nullptr ? (PFN_vkCreateWin32SurfaceKHR)streamline_create_surface_fn : vkCreateWin32SurfaceKHR;
+	VkSurfaceKHR vk_surface = VK_NULL_HANDLE;
+	VkResult err = create_fn(instance_get(), &create_info, get_allocation_callbacks(VK_OBJECT_TYPE_SURFACE_KHR), &vk_surface);
+	ERR_FAIL_COND_V(err != VK_SUCCESS, VK_NULL_HANDLE);
+	return vk_surface;
+}
+
 RenderingContextDriver::SurfaceID RenderingContextDriverVulkanWindows::surface_create(const void *p_platform_data) {
 	const WindowPlatformData *wpd = (const WindowPlatformData *)(p_platform_data);
 
-	VkWin32SurfaceCreateInfoKHR create_info = {};
-	create_info.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
-	create_info.hinstance = wpd->instance;
-	create_info.hwnd = wpd->window;
-
-	VkSurfaceKHR vk_surface = VK_NULL_HANDLE;
-	VkResult err = vkCreateWin32SurfaceKHR(instance_get(), &create_info, get_allocation_callbacks(VK_OBJECT_TYPE_SURFACE_KHR), &vk_surface);
-	ERR_FAIL_COND_V(err != VK_SUCCESS, SurfaceID());
+	VkSurfaceKHR vk_surface = _create_win32_surface(*wpd);
+	ERR_FAIL_COND_V(vk_surface == VK_NULL_HANDLE, SurfaceID());
 
 	Surface *surface = memnew(Surface);
 	surface->vk_surface = vk_surface;
+	surface_windows[surface] = *wpd;
 	return SurfaceID(surface);
+}
+
+void RenderingContextDriverVulkanWindows::surface_destroy(SurfaceID p_surface) {
+	surface_windows.erase((Surface *)(p_surface));
+	RenderingContextDriverVulkan::surface_destroy(p_surface);
+}
+
+void RenderingContextDriverVulkanWindows::streamline_surfaces_rebind(void *p_create_surface_fn) {
+	// Called before any swapchain exists (right after the device binds Streamline): swap each surface for one made the
+	// same way, through Streamline, so its frame generation knows the window.
+	streamline_create_surface_fn = p_create_surface_fn;
+	for (KeyValue<Surface *, WindowPlatformData> &kv : surface_windows) {
+		VkSurfaceKHR fresh = _create_win32_surface(kv.value);
+		if (fresh == VK_NULL_HANDLE) {
+			continue;
+		}
+		vkDestroySurfaceKHR(instance_get(), kv.key->vk_surface, get_allocation_callbacks(VK_OBJECT_TYPE_SURFACE_KHR));
+		kv.key->vk_surface = fresh;
+	}
 }
 
 #endif // WINDOWS_ENABLED && VULKAN_ENABLED

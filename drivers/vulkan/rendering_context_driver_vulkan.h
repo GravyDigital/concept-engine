@@ -155,6 +155,10 @@ public:
 	virtual void surface_destroy(SurfaceID p_surface) override;
 	virtual bool is_debug_utils_enabled() const override;
 	virtual bool is_colorspace_externally_managed() const { return false; }
+	// Concept Engine: NVIDIA DLSS frame generation finds a swapchain's window through the surface, so once it is
+	// usable the platform re-creates its window surfaces (and makes later ones) with Streamline's
+	// vkCreateWin32SurfaceKHR. p_create_surface_fn is that function; nullptr goes back to the loader's.
+	virtual void streamline_surfaces_rebind(void *p_create_surface_fn) {}
 	bool is_colorspace_supported() const;
 
 	// Vulkan-only methods.

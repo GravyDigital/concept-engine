@@ -15,7 +15,8 @@
 
 #include <atomic>
 
-// NVIDIA Streamline integration: DLSS Super Resolution / DLAA and NVIDIA Reflex.
+// NVIDIA Streamline integration: DLSS Super Resolution / DLAA, NVIDIA Reflex and, when the project asks for it,
+// DLSS Frame Generation (loaded at launch, off until the game turns it on, switchable at any time).
 // Everything is loaded at runtime from the signed sl.interposer.dll next to the executable.
 // When the DLL is missing, unsigned or the GPU is unsupported, nothing here runs and the
 // renderer falls back to the stock upscalers.
@@ -82,6 +83,25 @@ private:
 	bool dlss_supported = false;
 	bool reflex_supported = false;
 	bool pcl_supported = false;
+	// DLSS Frame Generation: requested by the project (rendering/scaling_3d/nvidia_frame_generation) in a running game,
+	// loaded by slInit, and usable on this GPU with the queues the device made for it.
+	bool dlss_g_requested = false;
+	bool dlss_g_supported = false;
+	uint32_t dlss_g_max_frames = 0; // numFramesToGenerateMax: 1 = up to 2x, 3 = up to 4x.
+	// Frame generation the game asked for (0 = off, else 2/3/4 for 2x/3x/4x), set on the main thread.
+	std::atomic<int> fg_requested{ 0 };
+	// Render thread: what Streamline was last told, and for which viewport.
+	int fg_applied = 0;
+	uint32_t fg_viewport_id = UINT32_MAX;
+	uint32_t fg_frames_without_dlss = 0;
+	// DLSS-G stays unloaded (no hooks, a plain swapchain) while frame generation is off, so off costs nothing: it is
+	// loaded when the game turns it on and unloaded again when it goes off, each time while the swapchain is re-made.
+	bool fg_loaded = false;
+	int fg_swap_action = 0; // 0 nothing, 1 load DLSS-G, 2 unload it (at the next swapchain re-creation).
+	bool fg_rebuild_signaled = false;
+	uint32_t dlss_frames_idle = 1000; // Render frames since the last DLSS evaluate.
+	uint32_t fg_state_poll = 0;
+	std::atomic<int> fg_last_status{ -1 };
 
 	void *vk_device = nullptr;
 	void *fn_vkDeviceWaitIdle = nullptr;
@@ -101,6 +121,8 @@ private:
 	uint32_t render_fallback_frame_index = 0x80000000u;
 	uint64_t render_fallback_frame = UINT64_MAX;
 
+	// Reflex: what the game asked for, and what runs (at least "on" while frame generation is, as NVIDIA requires).
+	std::atomic<int> user_reflex_mode{ 0 };
 	std::atomic<int> active_reflex_mode{ 0 };
 	std::atomic<int> dlss_preset{ 0 };
 
@@ -108,6 +130,9 @@ private:
 		Vector<String> vk_features;
 		uint32_t extra_queues = 0;
 	};
+	// Extra Vulkan queues the loaded features need (only DLSS-G asks for any); the device driver creates them.
+	uint32_t extra_graphics_queues = 0;
+	uint32_t extra_compute_queues = 0;
 	HashMap<uint32_t, FeatureRequirementInfo> feature_requirements;
 	Vector<String> required_vk_instance_extensions;
 	Vector<String> required_vk_device_extensions;
@@ -133,16 +158,21 @@ private:
 	void *fn_slGetNewFrameToken = nullptr;
 	void *fn_slEvaluateFeature = nullptr;
 	void *fn_slFreeResources = nullptr;
+	void *fn_slSetFeatureLoaded = nullptr;
 
 	void *fn_slDLSSSetOptions = nullptr;
 	void *fn_slReflexSetOptions = nullptr;
 	void *fn_slReflexSleep = nullptr;
 	void *fn_slPCLSetMarker = nullptr;
+	void *fn_slDLSSGSetOptions = nullptr;
+	void *fn_slDLSSGGetState = nullptr;
 
 	bool _load_interposer_dll();
 	void _unload_interposer_dll();
 	void _collect_feature_requirements(uint32_t p_feature_id);
-	bool _feature_requirements_met(uint32_t p_feature_id, const HashSet<String> &p_enabled_vk_features) const;
+	bool _feature_requirements_met(uint32_t p_feature_id, const HashSet<String> &p_enabled_vk_features, bool p_extra_queues_created) const;
+	void _update_reflex();
+	void _apply_frame_generation(uint32_t p_viewport_id, int p_mode);
 	void _set_marker(int p_marker, void *p_token);
 	void _send_reflex_options(int p_mode);
 	void _free_viewport_now(uint32_t p_viewport_id);
@@ -166,8 +196,22 @@ public:
 	bool requires_vulkan_feature(const String &p_name) const { return required_vk_features.has(p_name); }
 	// Manual hooking: Streamline's proxies for the swapchain functions it intercepts.
 	void *get_device_proc_proxy(void *p_vk_device, const char *p_name) const;
+	void *get_instance_proc_proxy(void *p_vk_instance, const char *p_name) const;
+	// Extra queues to create on the main device for Streamline (0 unless frame generation is loaded). The graphics ones go
+	// in the graphics family after the engine's own queue, the compute ones in a compute-only family when there is one.
+	uint32_t get_extra_graphics_queues() const { return extra_graphics_queues; }
+	uint32_t get_extra_compute_queues() const { return extra_compute_queues; }
 	// After the Vulkan device is created. p_enabled_vk_features: the Vulkan 1.2/1.3 feature names the device enabled.
-	bool post_vulkan_device_init(void *p_vk_instance, void *p_vk_physical_device, void *p_vk_device, uint32_t p_graphics_queue_family, uint32_t p_graphics_queue_index, const HashSet<String> &p_enabled_vk_features, void *p_vk_get_device_proc_addr);
+	// The queue indices are where Streamline's own queues start in each family; p_extra_queues_created says whether
+	// the device made the extra queues asked for above.
+	bool post_vulkan_device_init(void *p_vk_instance, void *p_vk_physical_device, void *p_vk_device, uint32_t p_graphics_queue_family, uint32_t p_graphics_queue_index, uint32_t p_compute_queue_family, uint32_t p_compute_queue_index, bool p_extra_queues_created, const HashSet<String> &p_enabled_vk_features, void *p_vk_get_device_proc_addr);
+	// Render thread, before the main swapchain is re-created (resize, mode change): frame generation must be off then.
+	void swapchain_recreating();
+	// Render thread, when acquiring a swapchain image: true once when DLSS-G is to be loaded or unloaded, so the
+	// driver re-creates the swapchain (flushing the GPU first, as slSetFeatureLoaded needs).
+	bool take_swapchain_rebuild();
+	// Render thread, between destroying the old swapchain and making the new one: loads or unloads DLSS-G.
+	void swapchain_before_create();
 	// Waits for the GPU, releases every Streamline resource and unloads the DLL. Safe to call more than once.
 	void shutdown();
 
@@ -175,6 +219,9 @@ public:
 	bool is_available() const { return sl_initialized && vulkan_bound; }
 	bool is_dlss_supported() const { return is_available() && dlss_supported; }
 	bool is_reflex_supported() const { return is_available() && reflex_supported; }
+	bool is_frame_generation_supported() const { return is_available() && dlss_g_supported; }
+	// The highest multiplier this GPU allows (2 = 2x; 4 = 4x on RTX 50), 0 without frame generation.
+	int get_frame_generation_max() const { return is_frame_generation_supported() ? int(dlss_g_max_frames) + 1 : 0; }
 	String get_sdk_version() const;
 
 	// ----- Settings -----
@@ -183,7 +230,14 @@ public:
 	int get_dlss_preset() const { return dlss_preset.load(); }
 	// 0 = off, 1 = on, 2 = on + boost.
 	void apply_reflex_mode(int p_mode);
-	int get_reflex_mode() const { return active_reflex_mode.load(); }
+	int get_reflex_mode() const { return user_reflex_mode.load(); }
+	// Frame generation, switchable at any time: 0 = off, 2/3/4 = 2x/3x/4x (clamped to the GPU's maximum). It runs only
+	// while the 3D view draws with DLSS or DLAA, and turns Reflex on while it runs. Returns the multiplier set.
+	int set_frame_generation(int p_multiplier);
+	int get_frame_generation() const { return fg_requested.load(); }
+	// Whether frame generation ran last frame, and Streamline's status code (0 = OK, -1 = not running).
+	bool is_frame_generation_active() const { return fg_last_status.load() == 0; }
+	int get_frame_generation_status() const { return fg_last_status.load(); }
 
 	// ----- Per-frame -----
 	// Main thread, start of the frame: new frame token, Reflex sleep and SIMULATION_START.

@@ -89,13 +89,13 @@ DLLs, a stereo viewport, or the Mobile/Compatibility renderer. DLSS/FSR 3 viewpo
 
 ### Runtime files (next to the executable)
 - **Streamline:** `sl.interposer.dll`, `sl.common.dll`, `sl.dlss.dll`, `sl.reflex.dll`, `sl.pcl.dll`, `nvngx_dlss.dll`,
-  `NvLowLatencyVk.dll`.
+  `NvLowLatencyVk.dll`, and for frame generation `sl.dlss_g.dll` and `nvngx_dlssg.dll` (SDK 2.14.16 production).
 - **FidelityFX:** `amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_upscaler_vk.dll`.
 - Both SDKs are loaded only from the executable's folder. Each DLL's signature is checked before loading:
   Streamline's embedded NVIDIA signature, and Authenticode for AMD. Nothing is linked statically.
 
 ### `modules/streamline` (`StreamlineManager`, Engine singleton)
-- **Features:** DLSS Super Resolution / DLAA, Reflex and PCL only. Frame generation, DLSS-RR, DeepDVC and NIS are not loaded.
+- **Features:** DLSS Super Resolution / DLAA, Reflex, PCL and (opt-in) DLSS Frame Generation. DLSS-RR, DeepDVC and NIS are not loaded.
 - **Start-up:** `pre_vulkan_init()` runs before the Vulkan instance, and never in the project manager. It uses
   manual hooking. It first lists the DXGI adapters, and skips Streamline (no interposer load, no hooks) when
   there is no NVIDIA GPU. If DXGI can't tell, it goes on as before.
@@ -121,6 +121,27 @@ DLLs, a stereo viewport, or the Mobile/Compatibility renderer. DLSS/FSR 3 viewpo
   - `rendering/scaling_3d/dlss_preset`: 0 = NVIDIA default, 1 = force K, 2 = force J.
   - `rendering/anti_aliasing/reflex_mode`: 0 = off (default), 1 = on, 2 = on + boost.
   - Both are read once at start-up. At runtime: `set_dlss_preset()` and `apply_reflex_mode()`.
+
+#### DLSS Frame Generation (added 2026-12-09)
+- **Opt-in:** `rendering/scaling_3d/nvidia_frame_generation` (default `false`, needs `nvidia_streamline`; never in the
+  editor). Off, nothing below happens and the start-up line says "frame generation: not loaded".
+- **Start-up, when on:** `kFeatureDLSS_G` is requested. The Vulkan driver then:
+  - creates Streamline's extra queues (1 graphics, 2 compute; no optical-flow queue) after Godot's own, in the same
+    families, and enables `synchronization2` when Streamline asks for it;
+  - re-creates each window surface through Streamline's `vkCreateWin32SurfaceKHR` proxy (DLSS-G finds the window
+    from the surface), in `RenderingContextDriverVulkanWindows::streamline_surfaces_rebind`.
+  - Then DLSS-G is **unloaded** (`slSetFeatureLoaded(false)`) until the game turns it on. Loaded-but-off cost about 7%
+    of frame rate (its swapchain hooks), so it is only loaded while in use.
+- **Runtime:** `StreamlineManager.set_frame_generation(multiplier)` (0 off, 2..`get_frame_generation_max()`; 6x on an
+  RTX 50). Turning it on loads DLSS-G and turning it off unloads it, each in a swapchain re-creation the driver
+  forces (`take_swapchain_rebuild` / `swapchain_before_create`, GPU idle). It runs on the DLSS/DLAA view only; with
+  no DLSS evaluate for 3 frames (FSR, a menu) it stops and unloads, and comes back with DLSS. Reflex is forced on
+  while it runs. Depth and motion vectors are tagged `eOnlyValidNow` while it runs. A real swapchain re-creation
+  (resize) turns it off first; the retries of a minimized window don't.
+- **Not done:** no hudless buffer or UI tag, so HUD elements may smear in generated frames.
+- **Measured (ConceptTest, SALTSTEP 1080p DLSS Quality, RTX 5080, window in front):** loaded-but-off vs setting off,
+  six paired runs: 382 vs 387 fps, inside the run-to-run noise (±10%). On/off/4x/FSR switches each happen once, with
+  no flapping.
 
 ### `modules/fidelityfx` (`FidelityFXManager`, Engine singleton)
 - **Scope:** FSR 3.1 / 4 upscaling only. Frame generation was removed.
@@ -222,7 +243,7 @@ Before this, DLSS reported "not enabled" and stayed off.
   - Multithreaded `Skeleton3D` skinning.
   - The dedicated transfer/compute queue selection.
 - **Features:**
-  - DLSS-G multi-frame generation and AMD frame generation.
+  - Gemini's DLSS-G multi-frame generation (replaced on 2026-12-09 by the opt-in version in section 2) and AMD frame generation.
   - The agent bridge module (`--agent-bridge`, `--validate-only`, `--structured-logs`).
   - `ConceptErrorLogger`.
 

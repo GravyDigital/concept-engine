@@ -19,6 +19,7 @@
 
 #include <sl.h>
 #include <sl_dlss.h>
+#include <sl_dlss_g.h>
 #include <sl_helpers_vk.h>
 #include <sl_pcl.h>
 #include <sl_reflex.h>
@@ -63,6 +64,12 @@ void StreamlineManager::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_dlss_preset"), &StreamlineManager::get_dlss_preset);
 	ClassDB::bind_method(D_METHOD("apply_reflex_mode", "mode"), &StreamlineManager::apply_reflex_mode);
 	ClassDB::bind_method(D_METHOD("get_reflex_mode"), &StreamlineManager::get_reflex_mode);
+	ClassDB::bind_method(D_METHOD("is_frame_generation_supported"), &StreamlineManager::is_frame_generation_supported);
+	ClassDB::bind_method(D_METHOD("get_frame_generation_max"), &StreamlineManager::get_frame_generation_max);
+	ClassDB::bind_method(D_METHOD("set_frame_generation", "multiplier"), &StreamlineManager::set_frame_generation);
+	ClassDB::bind_method(D_METHOD("get_frame_generation"), &StreamlineManager::get_frame_generation);
+	ClassDB::bind_method(D_METHOD("is_frame_generation_active"), &StreamlineManager::is_frame_generation_active);
+	ClassDB::bind_method(D_METHOD("get_frame_generation_status"), &StreamlineManager::get_frame_generation_status);
 }
 
 String StreamlineManager::get_sdk_version() const {
@@ -161,6 +168,7 @@ bool StreamlineManager::_load_interposer_dll() {
 	fn_slGetNewFrameToken = (void *)GetProcAddress(mod, "slGetNewFrameToken");
 	fn_slEvaluateFeature = (void *)GetProcAddress(mod, "slEvaluateFeature");
 	fn_slFreeResources = (void *)GetProcAddress(mod, "slFreeResources");
+	fn_slSetFeatureLoaded = (void *)GetProcAddress(mod, "slSetFeatureLoaded"); // Optional.
 	fn_proxy_vkGetInstanceProcAddr = (void *)GetProcAddress(mod, "vkGetInstanceProcAddr");
 	fn_proxy_vkGetDeviceProcAddr = (void *)GetProcAddress(mod, "vkGetDeviceProcAddr");
 
@@ -194,12 +202,15 @@ void StreamlineManager::_unload_interposer_dll() {
 	fn_slGetNewFrameToken = nullptr;
 	fn_slEvaluateFeature = nullptr;
 	fn_slFreeResources = nullptr;
+	fn_slSetFeatureLoaded = nullptr;
 	fn_proxy_vkGetInstanceProcAddr = nullptr;
 	fn_proxy_vkGetDeviceProcAddr = nullptr;
 	fn_slDLSSSetOptions = nullptr;
 	fn_slReflexSetOptions = nullptr;
 	fn_slReflexSleep = nullptr;
 	fn_slPCLSetMarker = nullptr;
+	fn_slDLSSGSetOptions = nullptr;
+	fn_slDLSSGGetState = nullptr;
 #ifdef WINDOWS_ENABLED
 	if (interposer_module != nullptr) {
 		FreeLibrary(static_cast<HMODULE>(interposer_module));
@@ -219,7 +230,11 @@ void StreamlineManager::_collect_feature_requirements(uint32_t p_feature_id) {
 	}
 
 	FeatureRequirementInfo info;
-	info.extra_queues = req.vkNumComputeQueuesRequired + req.vkNumGraphicsQueuesRequired + req.vkNumOpticalFlowQueuesRequired;
+	info.extra_queues = req.vkNumComputeQueuesRequired + req.vkNumGraphicsQueuesRequired;
+	// Optical flow queues are left out: without one, DLSS-G runs optical flow in interop mode (and DLSS 4 frame
+	// generation on RTX 40/50 doesn't use the optical flow unit).
+	extra_graphics_queues += req.vkNumGraphicsQueuesRequired;
+	extra_compute_queues += req.vkNumComputeQueuesRequired;
 
 	for (uint32_t i = 0; i < req.vkNumInstanceExtensions; i++) {
 		if (req.vkInstanceExtensions && req.vkInstanceExtensions[i]) {
@@ -250,17 +265,18 @@ void StreamlineManager::_collect_feature_requirements(uint32_t p_feature_id) {
 	for (const String &f : info.vk_features) {
 		required_vk_features.insert(f);
 	}
-	print_verbose(vformat("Streamline: feature %d needs Vulkan features [%s], %d extra queue(s).", p_feature_id, String(", ").join(info.vk_features), info.extra_queues));
+	print_verbose(vformat("Streamline: feature %d needs Vulkan features [%s], %d graphics + %d compute + %d optical flow queue(s).", p_feature_id, String(", ").join(info.vk_features),
+			req.vkNumGraphicsQueuesRequired, req.vkNumComputeQueuesRequired, req.vkNumOpticalFlowQueuesRequired));
 	feature_requirements[p_feature_id] = info;
 }
 
-bool StreamlineManager::_feature_requirements_met(uint32_t p_feature_id, const HashSet<String> &p_enabled_vk_features) const {
+bool StreamlineManager::_feature_requirements_met(uint32_t p_feature_id, const HashSet<String> &p_enabled_vk_features, bool p_extra_queues_created) const {
 	const FeatureRequirementInfo *info = feature_requirements.getptr(p_feature_id);
 	if (info == nullptr) {
 		return false; // Not loaded or not Vulkan capable.
 	}
-	if (info->extra_queues > 0) {
-		print_verbose(vformat("Streamline: feature %d needs extra Vulkan queues, which this integration does not create; it stays off.", p_feature_id));
+	if (info->extra_queues > 0 && !p_extra_queues_created) {
+		print_verbose(vformat("Streamline: feature %d needs extra Vulkan queues, which the device could not make; it stays off.", p_feature_id));
 		return false;
 	}
 	for (const String &f : info->vk_features) {
@@ -321,13 +337,31 @@ bool StreamlineManager::pre_vulkan_init() {
 	pref.pathsToPlugins = plugin_paths;
 	pref.numPathsToPlugins = 1;
 
-	static const sl::Feature features_to_load[] = {
+	// Frame generation only in a running game whose project asks for it (rendering/scaling_3d/nvidia_frame_generation,
+	// off by default): never in the editor, whose popups and extra windows each get a swapchain.
+	{
+		ProjectSettings *ps = ProjectSettings::get_singleton();
+		dlss_g_requested = !Engine::get_singleton()->is_editor_hint() && ps != nullptr &&
+				ps->has_setting("rendering/scaling_3d/nvidia_frame_generation") && bool(ps->get_setting("rendering/scaling_3d/nvidia_frame_generation"));
+	}
+	static const sl::Feature features_base[] = {
 		sl::kFeatureDLSS,
 		sl::kFeatureReflex,
 		sl::kFeaturePCL,
 	};
-	pref.featuresToLoad = features_to_load;
-	pref.numFeaturesToLoad = sizeof(features_to_load) / sizeof(features_to_load[0]);
+	static const sl::Feature features_with_fg[] = {
+		sl::kFeatureDLSS,
+		sl::kFeatureReflex,
+		sl::kFeaturePCL,
+		sl::kFeatureDLSS_G,
+	};
+	if (dlss_g_requested) {
+		pref.featuresToLoad = features_with_fg;
+		pref.numFeaturesToLoad = sizeof(features_with_fg) / sizeof(features_with_fg[0]);
+	} else {
+		pref.featuresToLoad = features_base;
+		pref.numFeaturesToLoad = sizeof(features_base) / sizeof(features_base[0]);
+	}
 
 	auto p_slInit = reinterpret_cast<PFun_slInit *>(fn_slInit);
 	const sl::Result res = p_slInit(pref, sl::kSDKVersion);
@@ -348,7 +382,8 @@ bool StreamlineManager::pre_vulkan_init() {
 	ProjectSettings *ps = ProjectSettings::get_singleton();
 	if (ps != nullptr) {
 		if (ps->has_setting("rendering/anti_aliasing/reflex_mode")) {
-			active_reflex_mode.store(CLAMP(int(ps->get_setting("rendering/anti_aliasing/reflex_mode")), 0, 2));
+			user_reflex_mode.store(CLAMP(int(ps->get_setting("rendering/anti_aliasing/reflex_mode")), 0, 2));
+			active_reflex_mode.store(user_reflex_mode.load());
 		}
 		if (ps->has_setting("rendering/scaling_3d/dlss_preset")) {
 			dlss_preset.store(CLAMP(int(ps->get_setting("rendering/scaling_3d/dlss_preset")), 0, 2));
@@ -367,7 +402,14 @@ void *StreamlineManager::get_device_proc_proxy(void *p_vk_device, const char *p_
 	return (void *)reinterpret_cast<PFN_vkGetDeviceProcAddr>(fn_proxy_vkGetDeviceProcAddr)(static_cast<VkDevice>(p_vk_device), p_name);
 }
 
-bool StreamlineManager::post_vulkan_device_init(void *p_vk_instance, void *p_vk_physical_device, void *p_vk_device, uint32_t p_graphics_queue_family, uint32_t p_graphics_queue_index, const HashSet<String> &p_enabled_vk_features, void *p_vk_get_device_proc_addr) {
+void *StreamlineManager::get_instance_proc_proxy(void *p_vk_instance, const char *p_name) const {
+	if (!is_available() || fn_proxy_vkGetInstanceProcAddr == nullptr) {
+		return nullptr;
+	}
+	return (void *)reinterpret_cast<PFN_vkGetInstanceProcAddr>(fn_proxy_vkGetInstanceProcAddr)(static_cast<VkInstance>(p_vk_instance), p_name);
+}
+
+bool StreamlineManager::post_vulkan_device_init(void *p_vk_instance, void *p_vk_physical_device, void *p_vk_device, uint32_t p_graphics_queue_family, uint32_t p_graphics_queue_index, uint32_t p_compute_queue_family, uint32_t p_compute_queue_index, bool p_extra_queues_created, const HashSet<String> &p_enabled_vk_features, void *p_vk_get_device_proc_addr) {
 	if (!sl_initialized) {
 		return false;
 	}
@@ -380,12 +422,15 @@ bool StreamlineManager::post_vulkan_device_init(void *p_vk_instance, void *p_vk_
 	sl::AdapterInfo adapter_info{};
 	adapter_info.vkPhysicalDevice = p_vk_physical_device;
 
-	dlss_supported = p_is_supported(sl::kFeatureDLSS, adapter_info) == sl::Result::eOk && _feature_requirements_met(sl::kFeatureDLSS, p_enabled_vk_features);
-	reflex_supported = p_is_supported(sl::kFeatureReflex, adapter_info) == sl::Result::eOk && _feature_requirements_met(sl::kFeatureReflex, p_enabled_vk_features);
-	pcl_supported = p_is_supported(sl::kFeaturePCL, adapter_info) == sl::Result::eOk && _feature_requirements_met(sl::kFeaturePCL, p_enabled_vk_features);
+	dlss_supported = p_is_supported(sl::kFeatureDLSS, adapter_info) == sl::Result::eOk && _feature_requirements_met(sl::kFeatureDLSS, p_enabled_vk_features, p_extra_queues_created);
+	reflex_supported = p_is_supported(sl::kFeatureReflex, adapter_info) == sl::Result::eOk && _feature_requirements_met(sl::kFeatureReflex, p_enabled_vk_features, p_extra_queues_created);
+	pcl_supported = p_is_supported(sl::kFeaturePCL, adapter_info) == sl::Result::eOk && _feature_requirements_met(sl::kFeaturePCL, p_enabled_vk_features, p_extra_queues_created);
 	if (!pcl_supported) {
 		reflex_supported = false; // Reflex needs the PCL markers.
 	}
+	// Frame generation needs DLSS's per-frame constants and Reflex's markers.
+	dlss_g_supported = dlss_g_requested && dlss_supported && reflex_supported &&
+			p_is_supported(sl::kFeatureDLSS_G, adapter_info) == sl::Result::eOk && _feature_requirements_met(sl::kFeatureDLSS_G, p_enabled_vk_features, p_extra_queues_created);
 
 	if (!dlss_supported && !reflex_supported) {
 		print_verbose("Streamline: no DLSS or Reflex on this GPU; stock upscalers only.");
@@ -393,8 +438,7 @@ bool StreamlineManager::post_vulkan_device_init(void *p_vk_instance, void *p_vk_
 		return false;
 	}
 
-	// SL creates no queues of its own here (features that need extra queues are kept off), so point its
-	// queue indices just past Godot's queues.
+	// Streamline's own queues (frame generation's) start just past Godot's in each family.
 	auto p_set_vk = reinterpret_cast<PFun_slSetVulkanInfo *>(fn_slSetVulkanInfo);
 	sl::VulkanInfo vk_info{};
 	vk_info.device = static_cast<VkDevice>(p_vk_device);
@@ -402,8 +446,8 @@ bool StreamlineManager::post_vulkan_device_init(void *p_vk_instance, void *p_vk_
 	vk_info.physicalDevice = static_cast<VkPhysicalDevice>(p_vk_physical_device);
 	vk_info.graphicsQueueFamily = p_graphics_queue_family;
 	vk_info.graphicsQueueIndex = p_graphics_queue_index;
-	vk_info.computeQueueFamily = p_graphics_queue_family;
-	vk_info.computeQueueIndex = p_graphics_queue_index;
+	vk_info.computeQueueFamily = p_compute_queue_family;
+	vk_info.computeQueueIndex = p_compute_queue_index;
 	if (p_set_vk(vk_info) != sl::Result::eOk) {
 		print_verbose("Streamline: slSetVulkanInfo failed; DLSS and Reflex are off.");
 		shutdown();
@@ -421,6 +465,30 @@ bool StreamlineManager::post_vulkan_device_init(void *p_vk_instance, void *p_vk_
 		p_get_fn(sl::kFeaturePCL, "slPCLSetMarker", fn_slPCLSetMarker);
 		reflex_supported = fn_slReflexSetOptions != nullptr && fn_slReflexSleep != nullptr && fn_slPCLSetMarker != nullptr;
 	}
+	if (dlss_g_supported && reflex_supported) {
+		p_get_fn(sl::kFeatureDLSS_G, "slDLSSGSetOptions", fn_slDLSSGSetOptions);
+		p_get_fn(sl::kFeatureDLSS_G, "slDLSSGGetState", fn_slDLSSGGetState);
+		dlss_g_supported = fn_slDLSSGSetOptions != nullptr && fn_slDLSSGGetState != nullptr;
+		if (dlss_g_supported) {
+			sl::DLSSGState state{};
+			if (reinterpret_cast<PFun_slDLSSGGetState *>(fn_slDLSSGGetState)(sl::ViewportHandle(0), state, nullptr) == sl::Result::eOk) {
+				dlss_g_max_frames = MAX(1u, state.numFramesToGenerateMax);
+			} else {
+				dlss_g_max_frames = 1;
+			}
+		}
+	} else {
+		dlss_g_supported = false;
+	}
+	if (dlss_g_supported && fn_slSetFeatureLoaded == nullptr) {
+		dlss_g_supported = false; // It can't be unloaded while off, and loaded it costs frame time even when off.
+	}
+	if (dlss_g_requested && fn_slSetFeatureLoaded != nullptr) {
+		// Unloaded until the game turns frame generation on (no swapchain exists yet): its swapchain hooks stay out and
+		// the game runs exactly as without it. Unusable here (older GPU, missing queue or feature): it stays unloaded.
+		reinterpret_cast<PFun_slSetFeatureLoaded *>(fn_slSetFeatureLoaded)(sl::kFeatureDLSS_G, false);
+	}
+	fg_loaded = false;
 
 	auto gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(p_vk_get_device_proc_addr);
 	vk_device = p_vk_device;
@@ -436,7 +504,8 @@ bool StreamlineManager::post_vulkan_device_init(void *p_vk_instance, void *p_vk_
 		_send_reflex_options(active_reflex_mode.load());
 	}
 
-	print_verbose(vformat("Streamline: Vulkan device bound. DLSS/DLAA: %s, Reflex: %s.", dlss_supported ? "YES" : "NO", reflex_supported ? "YES" : "NO"));
+	print_verbose(vformat("Streamline: Vulkan device bound. DLSS/DLAA: %s, Reflex: %s, frame generation: %s.", dlss_supported ? "YES" : "NO", reflex_supported ? "YES" : "NO",
+			dlss_g_supported ? vformat("YES (up to %dx)", int(dlss_g_max_frames) + 1) : (dlss_g_requested ? String("NO") : String("not loaded"))));
 	return true;
 }
 
@@ -458,12 +527,90 @@ void StreamlineManager::_send_reflex_options(int p_mode) {
 	}
 }
 
-void StreamlineManager::apply_reflex_mode(int p_mode) {
-	p_mode = CLAMP(p_mode, 0, 2);
-	if (active_reflex_mode.exchange(p_mode) == p_mode) {
+void StreamlineManager::_update_reflex() {
+	// Frame generation needs Reflex on while it runs; the game's own choice comes back when it stops.
+	const int mode = fg_requested.load() > 0 ? MAX(user_reflex_mode.load(), 1) : user_reflex_mode.load();
+	if (active_reflex_mode.exchange(mode) == mode) {
 		return;
 	}
-	_send_reflex_options(p_mode);
+	_send_reflex_options(mode);
+}
+
+void StreamlineManager::apply_reflex_mode(int p_mode) {
+	user_reflex_mode.store(CLAMP(p_mode, 0, 2));
+	_update_reflex();
+}
+
+int StreamlineManager::set_frame_generation(int p_multiplier) {
+	int mode = 0;
+	if (p_multiplier >= 2 && is_frame_generation_supported()) {
+		mode = MIN(p_multiplier, int(dlss_g_max_frames) + 1);
+	}
+	fg_requested.store(mode);
+	_update_reflex();
+	return mode;
+}
+
+void StreamlineManager::_apply_frame_generation(uint32_t p_viewport_id, int p_mode) {
+	// Render thread. Off frees DLSS-G's resources (no eRetainResourcesWhenOff), so off costs nothing but the loaded plugin.
+	if (fn_slDLSSGSetOptions == nullptr || p_viewport_id == UINT32_MAX) {
+		return;
+	}
+	sl::DLSSGOptions opts{};
+	opts.mode = p_mode > 0 ? sl::DLSSGMode::eOn : sl::DLSSGMode::eOff;
+	opts.numFramesToGenerate = p_mode > 0 ? uint32_t(p_mode - 1) : 1u;
+	const sl::Result res = reinterpret_cast<PFun_slDLSSGSetOptions *>(fn_slDLSSGSetOptions)(sl::ViewportHandle(p_viewport_id), opts);
+	if (res != sl::Result::eOk) {
+		WARN_PRINT_ONCE(vformat("Streamline: slDLSSGSetOptions(%dx) failed (code %d).", p_mode, int(res)));
+	} else {
+		print_verbose(vformat("Streamline: frame generation %s on viewport %d.", p_mode > 0 ? vformat("%dx", p_mode) : String("off"), p_viewport_id));
+	}
+	if (p_mode == 0) {
+		fg_last_status.store(-1);
+	} else {
+		fg_frames_without_dlss = 0;
+		fg_state_poll = 0;
+	}
+}
+
+bool StreamlineManager::take_swapchain_rebuild() {
+	if (fg_swap_action != 0 && !fg_rebuild_signaled) {
+		fg_rebuild_signaled = true;
+		return true;
+	}
+	return false;
+}
+
+void StreamlineManager::swapchain_before_create() {
+	if (fg_swap_action != 0 && fn_slSetFeatureLoaded != nullptr) {
+		const bool load = fg_swap_action == 1;
+		const sl::Result res = reinterpret_cast<PFun_slSetFeatureLoaded *>(fn_slSetFeatureLoaded)(sl::kFeatureDLSS_G, load);
+		if (res == sl::Result::eOk) {
+			fg_loaded = load;
+			if (load) {
+				auto p_get_fn = reinterpret_cast<PFun_slGetFeatureFunction *>(fn_slGetFeatureFunction);
+				p_get_fn(sl::kFeatureDLSS_G, "slDLSSGSetOptions", fn_slDLSSGSetOptions);
+				p_get_fn(sl::kFeatureDLSS_G, "slDLSSGGetState", fn_slDLSSGGetState);
+			}
+			print_verbose(vformat("Streamline: frame generation %s.", load ? "loaded" : "unloaded"));
+		} else {
+			WARN_PRINT_ONCE(vformat("Streamline: could not %s frame generation (code %d).", load ? "load" : "unload", int(res)));
+			if (load) {
+				fg_requested.store(0); // Don't retry every frame.
+				_update_reflex();
+			}
+		}
+	}
+	fg_swap_action = 0;
+	fg_rebuild_signaled = false;
+}
+
+void StreamlineManager::swapchain_recreating() {
+	// NVIDIA: frame generation must be off while the swapchain changes; the next DLSS frame turns it back on.
+	if (fg_applied > 0) {
+		_apply_frame_generation(fg_viewport_id, 0);
+		fg_applied = 0;
+	}
 }
 
 void StreamlineManager::_set_marker(int p_marker, void *p_token) {
@@ -521,6 +668,31 @@ void StreamlineManager::end_simulation() {
 }
 
 void StreamlineManager::begin_render_frame(void *p_frame_token) {
+	if (dlss_g_supported) {
+		// Frame generation is wanted while the game asks for it and a DLSS view draws; DLSS-G is loaded only then.
+		if (dlss_frames_idle < 1000) {
+			dlss_frames_idle++;
+		}
+		const bool want_loaded = fg_requested.load() > 0 && dlss_frames_idle <= 3;
+		if (!want_loaded && fg_applied > 0) {
+			_apply_frame_generation(fg_viewport_id, 0);
+			fg_applied = 0;
+		}
+		fg_swap_action = want_loaded == fg_loaded ? 0 : (want_loaded ? 1 : 2);
+	}
+	if (fg_applied > 0) {
+		// Frame generation follows the DLSS view: with no DLSS for a few frames (another upscaler, a screen without
+		// 3D) or the game turning it off, it stops.
+		if (fg_requested.load() == 0 || ++fg_frames_without_dlss > 3) {
+			_apply_frame_generation(fg_viewport_id, 0);
+			fg_applied = 0;
+		} else if (fn_slDLSSGGetState != nullptr && (fg_state_poll++ % 30) == 0) {
+			sl::DLSSGState state{};
+			if (reinterpret_cast<PFun_slDLSSGGetState *>(fn_slDLSSGGetState)(sl::ViewportHandle(fg_viewport_id), state, nullptr) == sl::Result::eOk) {
+				fg_last_status.store(int(state.status));
+			}
+		}
+	}
 	render_frame_token = p_frame_token;
 	if (p_frame_token != nullptr) {
 		// A second draw with the same main-thread frame (RenderingServer.force_draw() between two
@@ -720,8 +892,35 @@ bool StreamlineManager::evaluate_dlss(const DLSSDispatchParams &p_params) {
 		ok = reinterpret_cast<PFun_slDLSSSetOptions *>(fn_slDLSSSetOptions)(viewport, dlss_opts) == sl::Result::eOk;
 	}
 
+	// Frame generation rides on one DLSS view: the constants above are the ones it uses at present.
+	bool fg_on = false;
 	if (ok) {
-		// 3. Resources, valid until this evaluate returns.
+		dlss_frames_idle = 0;
+	}
+	if (ok && dlss_g_supported && fg_loaded) {
+		const int want = fg_requested.load();
+		const bool other_view_has_it = fg_applied > 0 && fg_viewport_id != p_params.viewport_id;
+		if (other_view_has_it && fg_frames_without_dlss > 1) {
+			// The view it was on is gone (re-created on a resize) or not drawn: move it here.
+			_apply_frame_generation(fg_viewport_id, 0);
+			fg_applied = 0;
+		}
+		if (!(fg_applied > 0 && fg_viewport_id != p_params.viewport_id)) {
+			if (want != fg_applied) {
+				_apply_frame_generation(p_params.viewport_id, want);
+				fg_applied = want;
+			}
+			if (fg_applied > 0) {
+				fg_viewport_id = p_params.viewport_id;
+				fg_on = true;
+				fg_frames_without_dlss = 0;
+			}
+		}
+	}
+
+	if (ok) {
+		// 3. Resources, valid until this evaluate returns. With frame generation on, Streamline copies depth and
+		// motion vectors now for its work at present (the engine may reuse them before then).
 		sl::Extent render_extent{ 0, 0, uint32_t(p_params.render_size.x), uint32_t(p_params.render_size.y) };
 		sl::Extent output_extent{ 0, 0, uint32_t(p_params.output_size.x), uint32_t(p_params.output_size.y) };
 		sl::Resource color_in_res = _make_sl_vk_resource(p_params.color_in);
@@ -733,8 +932,9 @@ bool StreamlineManager::evaluate_dlss(const DLSSDispatchParams &p_params) {
 		uint32_t tag_count = 0;
 		tags[tag_count++] = sl::ResourceTag(&color_in_res, sl::kBufferTypeScalingInputColor, sl::ResourceLifecycle::eValidUntilEvaluate, &render_extent);
 		tags[tag_count++] = sl::ResourceTag(&color_out_res, sl::kBufferTypeScalingOutputColor, sl::ResourceLifecycle::eValidUntilEvaluate, &output_extent);
-		tags[tag_count++] = sl::ResourceTag(&depth_res, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilEvaluate, &render_extent);
-		tags[tag_count++] = sl::ResourceTag(&mvec_res, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilEvaluate, &render_extent);
+		const sl::ResourceLifecycle fg_life = fg_on ? sl::ResourceLifecycle::eOnlyValidNow : sl::ResourceLifecycle::eValidUntilEvaluate;
+		tags[tag_count++] = sl::ResourceTag(&depth_res, sl::kBufferTypeDepth, fg_life, &render_extent);
+		tags[tag_count++] = sl::ResourceTag(&mvec_res, sl::kBufferTypeMotionVectors, fg_life, &render_extent);
 		ok = reinterpret_cast<PFun_slSetTagForFrame *>(fn_slSetTagForFrame)(*frame_token, viewport, tags, tag_count, cmd_buf) == sl::Result::eOk;
 	}
 
@@ -784,6 +984,10 @@ void StreamlineManager::shutdown() {
 		if (vk_device != nullptr && fn_vkDeviceWaitIdle != nullptr) {
 			reinterpret_cast<PFN_vkDeviceWaitIdle>(fn_vkDeviceWaitIdle)(static_cast<VkDevice>(vk_device));
 		}
+		if (vulkan_bound && fg_applied > 0) {
+			_apply_frame_generation(fg_viewport_id, 0);
+			fg_applied = 0;
+		}
 		if (vulkan_bound && reflex_supported && active_reflex_mode.load() > 0) {
 			_send_reflex_options(0);
 		}
@@ -809,6 +1013,14 @@ void StreamlineManager::shutdown() {
 	dlss_supported = false;
 	reflex_supported = false;
 	pcl_supported = false;
+	dlss_g_supported = false;
+	fg_loaded = false;
+	fg_swap_action = 0;
+	fg_rebuild_signaled = false;
+	dlss_frames_idle = 1000;
+	fg_applied = 0;
+	fg_viewport_id = UINT32_MAX;
+	fg_last_status.store(-1);
 	vk_device = nullptr;
 	fn_vkDeviceWaitIdle = nullptr;
 	fn_vkCmdPipelineBarrier = nullptr;

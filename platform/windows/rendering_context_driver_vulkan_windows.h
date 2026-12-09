@@ -32,6 +32,7 @@
 
 #ifdef VULKAN_ENABLED
 
+#include "core/templates/hash_map.h"
 #include "drivers/vulkan/rendering_context_driver_vulkan.h"
 
 #include <windows.h>
@@ -40,14 +41,25 @@ class RenderingContextDriverVulkanWindows : public RenderingContextDriverVulkan 
 private:
 	const char *_get_platform_surface_extension() const override final;
 
-protected:
-	SurfaceID surface_create(const void *p_platform_data) override final;
-
 public:
 	struct WindowPlatformData {
 		HWND window;
 		HINSTANCE instance;
 	};
+
+private:
+	// Concept Engine (DLSS frame generation): each surface's window, and Streamline's vkCreateWin32SurfaceKHR once
+	// frame generation is usable (nullptr before and without it).
+	HashMap<Surface *, WindowPlatformData> surface_windows;
+	void *streamline_create_surface_fn = nullptr;
+	VkSurfaceKHR _create_win32_surface(const WindowPlatformData &p_wpd);
+
+protected:
+	SurfaceID surface_create(const void *p_platform_data) override final;
+
+public:
+	void surface_destroy(SurfaceID p_surface) override;
+	void streamline_surfaces_rebind(void *p_create_surface_fn) override;
 
 	RenderingContextDriverVulkanWindows();
 	~RenderingContextDriverVulkanWindows() override;

@@ -1166,6 +1166,11 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		if (enabled_device_extension_names.has(VK_KHR_RAY_QUERY_EXTENSION_NAME)) {
 			ray_query_support = ray_query_features.rayQuery;
 		}
+
+		// Only turned on when Streamline (DLSS frame generation) asks for it.
+		if (enabled_device_extension_names.has(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME)) {
+			synchronization2_support = sync_2_features.synchronization2;
+		}
 	}
 
 	if (functions.GetPhysicalDeviceProperties2 != nullptr) {
@@ -1380,7 +1385,52 @@ Error RenderingDeviceDriverVulkan::_add_queue_create_info(LocalVector<VkDeviceQu
 
 	VkQueueFlags queue_flags_mask = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
 	const uint32_t max_queue_count_per_family = 1;
-	static const float queue_priorities[max_queue_count_per_family] = {};
+	// Room for Streamline's extra queues (DLSS frame generation's) after the engine's own one.
+	static const float queue_priorities[16] = {};
+
+	// Concept Engine: the main device makes the extra queues Streamline's frame generation asks for (none unless the
+	// project turned it on). They go after the engine's queue in their family; the engine never uses them.
+	uint32_t sl_extra_graphics = 0;
+	uint32_t sl_extra_compute = 0;
+#ifdef STREAMLINE_ENABLED
+	{
+		StreamlineManager *sl = StreamlineManager::get_singleton();
+		if (sl != nullptr && sl->is_initialized() && !sl->is_available()) {
+			sl_extra_graphics = sl->get_extra_graphics_queues();
+			sl_extra_compute = sl->get_extra_compute_queues();
+		}
+	}
+#endif
+	sl_graphics_queue_family = UINT32_MAX;
+	sl_compute_queue_family = UINT32_MAX;
+	sl_extra_queues_created = false;
+	if (sl_extra_graphics > 0 || sl_extra_compute > 0) {
+		for (uint32_t i = 0; i < queue_family_count; i++) {
+			if ((queue_family_properties[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && sl_graphics_queue_family == UINT32_MAX) {
+				sl_graphics_queue_family = i;
+			} else if ((queue_family_properties[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && !(queue_family_properties[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && sl_compute_queue_family == UINT32_MAX) {
+				sl_compute_queue_family = i;
+			}
+		}
+		if (sl_compute_queue_family == UINT32_MAX) {
+			sl_compute_queue_family = sl_graphics_queue_family;
+		}
+		bool fits = sl_graphics_queue_family != UINT32_MAX;
+		if (fits) {
+			uint32_t gfx_need = max_queue_count_per_family + sl_extra_graphics + (sl_compute_queue_family == sl_graphics_queue_family ? sl_extra_compute : 0);
+			uint32_t cmp_need = sl_compute_queue_family == sl_graphics_queue_family ? 0 : max_queue_count_per_family + sl_extra_compute;
+			fits = gfx_need <= MIN(queue_family_properties[sl_graphics_queue_family].queueCount, 16u) &&
+					(cmp_need == 0 || cmp_need <= MIN(queue_family_properties[sl_compute_queue_family].queueCount, 16u));
+		}
+		if (!fits) {
+			print_verbose("Streamline: the GPU has too few queues for frame generation; it stays off.");
+			sl_extra_graphics = 0;
+			sl_extra_compute = 0;
+		} else {
+			sl_extra_queues_created = true;
+		}
+	}
+
 	for (uint32_t i = 0; i < queue_family_count; i++) {
 		if ((queue_family_properties[i].queueFlags & queue_flags_mask) == 0) {
 			// We ignore creating queues in families that don't support any of the operations we require.
@@ -1392,10 +1442,21 @@ Error RenderingDeviceDriverVulkan::_add_queue_create_info(LocalVector<VkDeviceQu
 		create_info.queueFamilyIndex = i;
 		create_info.queueCount = MIN(queue_family_properties[i].queueCount, max_queue_count_per_family);
 		create_info.pQueuePriorities = queue_priorities;
-		r_queue_create_info.push_back(create_info);
 
-		// Prepare the vectors where the queues will be filled out.
+		// Prepare the vectors where the queues will be filled out (the engine's own queues only).
 		queue_families[i].resize(create_info.queueCount);
+
+		if (sl_extra_queues_created) {
+			if (i == sl_graphics_queue_family) {
+				sl_graphics_queue_index = create_info.queueCount;
+				create_info.queueCount += sl_extra_graphics;
+			}
+			if (i == sl_compute_queue_family) {
+				sl_compute_queue_index = create_info.queueCount;
+				create_info.queueCount += sl_extra_compute;
+			}
+		}
+		r_queue_create_info.push_back(create_info);
 	}
 
 	return OK;
@@ -1425,6 +1486,9 @@ void RenderingDeviceDriverVulkan::_initialize_upscaler_sdks() {
 		if (descriptor_indexing_enabled) {
 			enabled_features.insert("descriptorIndexing");
 		}
+		if (synchronization2_enabled) {
+			enabled_features.insert("synchronization2");
+		}
 		if (buffer_device_address_support) {
 			enabled_features.insert("bufferDeviceAddress");
 		}
@@ -1438,7 +1502,17 @@ void RenderingDeviceDriverVulkan::_initialize_upscaler_sdks() {
 			enabled_features.insert("vulkanMemoryModel");
 			enabled_features.insert("vulkanMemoryModelDeviceScope");
 		}
-		if (gfx_family != UINT32_MAX && sl->post_vulkan_device_init(context_driver->instance_get(), physical_device, vk_device, gfx_family, queue_families[gfx_family].size(), enabled_features, (void *)functions.GetDeviceProcAddr)) {
+		uint32_t sl_gfx_family = gfx_family;
+		uint32_t sl_gfx_index = gfx_family != UINT32_MAX ? queue_families[gfx_family].size() : 0;
+		uint32_t sl_cmp_family = gfx_family;
+		uint32_t sl_cmp_index = sl_gfx_index;
+		if (sl_extra_queues_created) {
+			sl_gfx_family = sl_graphics_queue_family;
+			sl_gfx_index = sl_graphics_queue_index;
+			sl_cmp_family = sl_compute_queue_family;
+			sl_cmp_index = sl_compute_queue_index;
+		}
+		if (gfx_family != UINT32_MAX && sl->post_vulkan_device_init(context_driver->instance_get(), physical_device, vk_device, sl_gfx_family, sl_gfx_index, sl_cmp_family, sl_cmp_index, sl_extra_queues_created, enabled_features, (void *)functions.GetDeviceProcAddr)) {
 			upscaler_sdks_bound = true;
 			// Manual hooking: Streamline must see swapchain creation and every present.
 			PFN_vkCreateSwapchainKHR create_swapchain = PFN_vkCreateSwapchainKHR(sl->get_device_proc_proxy(vk_device, "vkCreateSwapchainKHR"));
@@ -1458,6 +1532,13 @@ void RenderingDeviceDriverVulkan::_initialize_upscaler_sdks() {
 				device_functions.GetSwapchainImagesKHR = get_images;
 				device_functions.AcquireNextImageKHR = acquire;
 				device_functions.QueuePresentKHR = present;
+				if (sl->is_frame_generation_supported()) {
+					// No swapchain exists yet: make the window surfaces through Streamline so frame generation knows them.
+					void *create_surface = sl->get_instance_proc_proxy(context_driver->instance_get(), "vkCreateWin32SurfaceKHR");
+					if (create_surface != nullptr) {
+						context_driver->streamline_surfaces_rebind(create_surface);
+					}
+				}
 			} else {
 				WARN_PRINT("Streamline: the swapchain proxies are missing; DLSS and Reflex are off.");
 				sl->shutdown();
@@ -1638,7 +1719,16 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 
 	VkPhysicalDeviceTimelineSemaphoreFeatures timeline_semaphore_features = {};
 	VkPhysicalDeviceDescriptorIndexingFeatures descriptor_indexing_features = {};
+	VkPhysicalDeviceSynchronization2Features synchronization2_features = {};
 #ifdef STREAMLINE_ENABLED
+	if (synchronization2_support && StreamlineManager::get_singleton() != nullptr && StreamlineManager::get_singleton()->is_initialized() &&
+			!StreamlineManager::get_singleton()->is_available() && StreamlineManager::get_singleton()->requires_vulkan_feature("synchronization2")) {
+		synchronization2_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
+		synchronization2_features.pNext = create_info_next;
+		synchronization2_features.synchronization2 = VK_TRUE;
+		create_info_next = &synchronization2_features;
+		synchronization2_enabled = true;
+	}
 	if (descriptor_indexing_support && StreamlineManager::get_singleton() != nullptr && StreamlineManager::get_singleton()->is_initialized() &&
 			!StreamlineManager::get_singleton()->is_available() && StreamlineManager::get_singleton()->requires_vulkan_feature("descriptorIndexing")) {
 		// Every descriptor indexing feature the GPU has (what Vulkan 1.2's `descriptorIndexing` stands for).
@@ -3887,8 +3977,23 @@ Error RenderingDeviceDriverVulkan::swap_chain_resize(CommandQueueID p_cmd_queue,
 	CommandQueue *command_queue = (CommandQueue *)(p_cmd_queue.id);
 	SwapChain *swap_chain = (SwapChain *)(p_swap_chain.id);
 
+#ifdef STREAMLINE_ENABLED
+	// DLSS frame generation must be off while a swapchain is replaced. (Not for the retries of a window without one,
+	// such as a minimized window that has no size to make one at.)
+	if (swapchain_functions_hooked && swap_chain->vk_swapchain != VK_NULL_HANDLE && StreamlineManager::get_singleton() != nullptr) {
+		StreamlineManager::get_singleton()->swapchain_recreating();
+	}
+#endif
+
 	// Release all current contents of the swap chain.
 	_swap_chain_release(swap_chain);
+
+#ifdef STREAMLINE_ENABLED
+	// DLSS frame generation is loaded or unloaded here, between the old swapchain and the new one (the GPU is idle).
+	if (swapchain_functions_hooked && StreamlineManager::get_singleton() != nullptr) {
+		StreamlineManager::get_singleton()->swapchain_before_create();
+	}
+#endif
 
 	// Validate if the command queue being used supports creating the swap chain for this surface.
 	const RenderingContextDriverVulkan::Functions &functions = context_driver->functions_get();
@@ -4203,7 +4308,12 @@ RDD::FramebufferID RenderingDeviceDriverVulkan::swap_chain_acquire_framebuffer(C
 
 	CommandQueue *command_queue = (CommandQueue *)(p_cmd_queue.id);
 	SwapChain *swap_chain = (SwapChain *)(p_swap_chain.id);
-	if ((swap_chain->vk_swapchain == VK_NULL_HANDLE) || context_driver->surface_get_needs_resize(swap_chain->surface)) {
+	bool streamline_rebuild = false;
+#ifdef STREAMLINE_ENABLED
+	// DLSS frame generation was turned on or off: re-make the swapchain with or without it.
+	streamline_rebuild = swapchain_functions_hooked && StreamlineManager::get_singleton() != nullptr && StreamlineManager::get_singleton()->take_swapchain_rebuild();
+#endif
+	if ((swap_chain->vk_swapchain == VK_NULL_HANDLE) || streamline_rebuild || context_driver->surface_get_needs_resize(swap_chain->surface)) {
 		// The surface does not have a valid swap chain or it indicates it requires a resize.
 		r_resize_required = true;
 		return FramebufferID();

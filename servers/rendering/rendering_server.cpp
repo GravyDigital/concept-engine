@@ -3798,6 +3798,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/scaling_3d/fsr_sharpness", PROPERTY_HINT_RANGE, "0,2,0.01"), 0.2f);
 	// Concept Engine: load NVIDIA Streamline (DLSS/DLAA, Reflex) for this project. Off: no Streamline, no swapchain hooks.
 	GLOBAL_DEF_RST_BASIC("rendering/scaling_3d/nvidia_streamline", false);
+	// Concept Engine: also load DLSS Frame Generation at launch (a running game only), off until the game turns it on.
+	GLOBAL_DEF_RST_BASIC("rendering/scaling_3d/nvidia_frame_generation", false);
 	GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "rendering/scaling_3d/dlss_preset", PROPERTY_HINT_ENUM, "Default (NVIDIA recommended):0,Transformer K:1,Preset J:2"), 0);
 
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/textures/default_filters/texture_mipmap_bias", PROPERTY_HINT_RANGE, "-2,2,0.001"), 0.0f);

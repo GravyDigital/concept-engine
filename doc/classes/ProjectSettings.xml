@@ -3482,6 +3482,9 @@
 		<member name="rendering/scaling_3d/mode.macos" type="int" setter="" getter="">
 			macOS override for [member rendering/scaling_3d/mode]. This allows selecting the MetalFX spatial and MetalFX temporal scaling modes, which are exclusive to platforms where the Metal rendering driver is used.
 		</member>
+		<member name="rendering/scaling_3d/nvidia_frame_generation" type="bool" setter="" getter="" default="false">
+			Concept Engine: with [member rendering/scaling_3d/nvidia_streamline] on, also loads NVIDIA DLSS Frame Generation when the game starts (never in the editor), so the game can switch it on and off at any time with [code]StreamlineManager.set_frame_generation()[/code]. It stays off until then. Needs [code]sl.dlss_g.dll[/code] and [code]nvngx_dlssg.dll[/code] next to the executable and an RTX 40 or newer GPU. Takes effect on restart. Stock Godot ignores it.
+		</member>
 		<member name="rendering/scaling_3d/nvidia_streamline" type="bool" setter="" getter="" default="false">
 			Concept Engine: loads NVIDIA Streamline at startup, for DLSS / DLAA ([constant Viewport.SCALING_3D_MODE_DLSS], [constant Viewport.SCALING_3D_MODE_DLAA]) and Reflex. Off, the project gets no Streamline and no swapchain hooks, exactly as on stock Godot, and DLSS / DLAA fall back to FSR 2.2. Needs the Streamline DLLs next to the executable and an NVIDIA RTX GPU. Takes effect on restart.
 		</member>

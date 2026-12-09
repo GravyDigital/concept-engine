@@ -173,11 +173,20 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	bool timeline_semaphore_enabled = false;
 	bool descriptor_indexing_support = false;
 	bool descriptor_indexing_enabled = false;
+	// Vulkan 1.3 synchronization2, enabled only when Streamline's frame generation asks for it.
+	bool synchronization2_support = false;
+	bool synchronization2_enabled = false;
 	VkPhysicalDeviceDescriptorIndexingFeatures descriptor_indexing_supported_features = {};
 	// True when this driver owns the device the upscaler SDKs are bound to (never for local devices).
 	bool upscaler_sdks_bound = false;
 	// The loader's swapchain functions, put back when Streamline shuts down (its proxies go with its DLL).
 	bool swapchain_functions_hooked = false;
+	// Extra queues made for Streamline's frame generation: family and first index of its own queues.
+	bool sl_extra_queues_created = false;
+	uint32_t sl_graphics_queue_family = UINT32_MAX;
+	uint32_t sl_graphics_queue_index = 0;
+	uint32_t sl_compute_queue_family = UINT32_MAX;
+	uint32_t sl_compute_queue_index = 0;
 	PFN_vkCreateSwapchainKHR original_create_swapchain = nullptr;
 	PFN_vkDestroySwapchainKHR original_destroy_swapchain = nullptr;
 	PFN_vkGetSwapchainImagesKHR original_get_swapchain_images = nullptr;
