@@ -1,6 +1,6 @@
 # Concept Engine
 
-**A custom game engine built on Godot 4.8 RC 2. This is not official Godot.** It adds NVIDIA and AMD upscaling,
+**A custom game engine built on Godot 4.8 RC 2.** It adds NVIDIA and AMD upscaling,
 frame generation, a faster build and tools for testing games from the command line. It is made for Windows x86_64,
 Vulkan and the Forward+ renderer.
 
