@@ -419,7 +419,28 @@ counts compiled pipelines every frame (`RenderingServer.get_rendering_info(RENDE
 all five sources). When none has been compiled for 60 frames and 1 s it prints
 `CONCEPT_PIPELINES_SETTLED frame N, T ms, P pipelines compiled`, and again each time it settles after new compiles (a
 loading screen can settle before the level appears: use the last line before the frames you measure). `/perf` has
-`pipelines_compiled`, `pipelines_settled` and `frames_since_pipeline_compile`. Nothing waits: the game runs as usual.
+`pipelines_compiled`, `pipelines_by_source`, `pipelines_settled` and `frames_since_pipeline_compile`. Nothing waits:
+the game runs as usual.
+
+**Pipeline stalls** (`servers/rendering/renderer_rd/concept_pipeline_stats.h`, timed in `PipelineHashMapRD::get_pipeline`).
+A stall is a draw that has to stop and wait for its pipeline (no ubershader fallback ready yet): the hitch a player
+sees. Every build counts them (two tick reads, only on the stalled path; nothing per frame). `/perf` has
+`pipeline_stalls`, `pipeline_stall_ms`, `pipeline_worst_stall_ms` and `pipeline_stall_log` (`[[process frame, ms], ...]`,
+the first 2048 of the run); the settle line prints the same totals.
+
+*Measured 2026-12-09, ConceptTest, `--offscreen`, warm disk and driver caches, two runs; Simulation Bay match started
+with `/call` on `Game.start_warfare`:*
+
+| Stage | Stalls | Wait in all |
+| --- | --- | --- |
+| Main menu (splash and first frames) | 29 | 60-104 ms |
+| Behind the loading screen | 84 | 150-330 ms |
+| The first 5,400 frames of play | 0 | 0 |
+
+About 20 more pipelines compiled during play, all in the background behind ubershaders, with no stall. So the planned
+opt-in "record pipelines, compile them during the next load" feature was **not built**: there is no in-play hitch for
+it to remove here. Rerun `stall_run`-style checks (start a match, read `pipeline_stall_log` against the frame the
+loading screen leaves) if a level or effect is reported to hitch on first use.
 
 **`--offscreen`** (Windows; `main/concept_tools.*`, `platform/windows/display_server_windows.cpp`, `main/main.cpp`).
 - The window and Vulkan device are created as usual, but the window style never has `WS_VISIBLE`, and gets

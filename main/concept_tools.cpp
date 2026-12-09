@@ -34,6 +34,7 @@
 #include "scene/main/viewport.h"
 #include "scene/main/window.h"
 #include "scene/resources/packed_scene.h"
+#include "servers/rendering/renderer_rd/concept_pipeline_stats.h"
 #include "servers/rendering/rendering_server.h"
 
 #ifdef MODULE_GDSCRIPT_ENABLED
@@ -251,6 +252,32 @@ Variant _perf() {
 	d["pipelines_compiled"] = pipelines_compiled;
 	d["pipelines_settled"] = pipelines_settled;
 	d["frames_since_pipeline_compile"] = Engine::get_singleton()->get_process_frames() - pipelines_change_frame;
+	// Draws that had to wait for a pipeline to compile: the hitches.
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs) {
+		Dictionary by_source;
+		by_source["canvas"] = rs->get_rendering_info(RSE::RENDERING_INFO_PIPELINE_COMPILATIONS_CANVAS);
+		by_source["mesh"] = rs->get_rendering_info(RSE::RENDERING_INFO_PIPELINE_COMPILATIONS_MESH);
+		by_source["surface"] = rs->get_rendering_info(RSE::RENDERING_INFO_PIPELINE_COMPILATIONS_SURFACE);
+		by_source["draw"] = rs->get_rendering_info(RSE::RENDERING_INFO_PIPELINE_COMPILATIONS_DRAW);
+		by_source["specialization"] = rs->get_rendering_info(RSE::RENDERING_INFO_PIPELINE_COMPILATIONS_SPECIALIZATION);
+		d["pipelines_by_source"] = by_source;
+	}
+	d["pipeline_stalls"] = ConceptPipelineStats::stalls.load();
+	d["pipeline_stall_ms"] = ConceptPipelineStats::stall_usec.load() / 1000.0;
+	d["pipeline_worst_stall_ms"] = ConceptPipelineStats::worst_usec.load() / 1000.0;
+	{
+		// [[process frame, ms], ...] for each stall (the first 2048 of the run).
+		Array stall_log;
+		std::lock_guard<std::mutex> lock(ConceptPipelineStats::log_mutex);
+		for (const ConceptPipelineStats::Entry &e : ConceptPipelineStats::log) {
+			Array row;
+			row.push_back((int64_t)e.frame);
+			row.push_back(e.usec / 1000.0);
+			stall_log.push_back(row);
+		}
+		d["pipeline_stall_log"] = stall_log;
+	}
 	d["offscreen"] = offscreen;
 	return d;
 }
@@ -277,8 +304,9 @@ void _track_pipelines() {
 		pipelines_settled = false;
 	} else if (!pipelines_settled && frame - pipelines_change_frame >= SETTLE_FRAMES && now - pipelines_change_msec >= SETTLE_MSEC) {
 		pipelines_settled = true;
-		print_line(vformat("CONCEPT_PIPELINES_SETTLED frame %d, %d ms, %d pipelines compiled (none in the last %d frames).",
-				frame, now, total, frame - pipelines_change_frame));
+		print_line(vformat("CONCEPT_PIPELINES_SETTLED frame %d, %d ms, %d pipelines compiled (none in the last %d frames); %d draw stalls, %.1f ms in all, worst %.1f ms.",
+				frame, now, total, frame - pipelines_change_frame, ConceptPipelineStats::stalls.load(), ConceptPipelineStats::stall_usec.load() / 1000.0,
+				ConceptPipelineStats::worst_usec.load() / 1000.0));
 	}
 }
 
