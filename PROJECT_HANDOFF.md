@@ -1,8 +1,9 @@
 # Concept Engine (custom Godot 4.8 RC 2): what differs from stock
 
 - **Base:** Godot 4.8 RC 2, `5ba7e0ac415f3c73859c42241a0c4c174f7d29a1` (tag `stock-4.8-rc2`).
-- **Branches:** `custom/dlss-4.5` is Gemini's original work. `custom/review-fixes` is the cleaned-up version
-  described here (review of 2026-12-08).
+- **Branch:** `main` only (GitHub: GravyDigital/concept-engine, private). It holds Gemini's original work and the
+  cleaned-up version described here (review of 2026-12-08); the old `custom/dlss-4.5` and `custom/review-fixes`
+  branches were folded into it on 2026-12-09.
 - **Repository:** `D:\Projects\Custom Godot\godot-rc2-work`. Stock binaries for A/B tests: `D:\Projects\Custom Godot\bin-stock`.
 - **Test project:** `D:\Projects\ConceptTest`.
 - **Target:** Windows x86_64, Vulkan, Forward+.
