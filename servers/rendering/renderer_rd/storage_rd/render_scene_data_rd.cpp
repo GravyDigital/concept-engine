@@ -30,6 +30,8 @@
 
 #include "render_scene_data_rd.h"
 
+#include "core/config/project_settings.h"
+
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
@@ -155,6 +157,18 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 	ubo.opaque_prepass_threshold = opaque_prepass_threshold;
 	ubo.flags |= material_uv2_mode ? SCENE_DATA_FLAGS_USE_UV2_MATERIAL : 0;
 	ubo.flags |= shadow_pass ? SCENE_DATA_FLAGS_IN_SHADOW_PASS : 0;
+	{
+		// Concept Engine: rendering/lightmapping/reflection_probe_ambient (off by default, read once; restart to change).
+		static int lightmap_probe_ambient = -1;
+		if (lightmap_probe_ambient < 0) {
+			lightmap_probe_ambient = bool(GLOBAL_GET("rendering/lightmapping/reflection_probe_ambient")) ? 1 : 0;
+		}
+		ubo.flags |= lightmap_probe_ambient ? SCENE_DATA_FLAGS_LIGHTMAP_PROBE_AMBIENT : 0;
+		// In a reflection probe's capture a lightmapped surface is lit as an unlightmapped one is there (the
+		// environment's ambient; a probe's capture has no GI buffers): the probes hold the same light with the
+		// bake on as without it, so the lightmapped surfaces that take their ambient match the live look.
+		ubo.flags |= (lightmap_probe_ambient && p_reflection_probe_instance.is_valid()) ? SCENE_DATA_FLAGS_LIGHTMAP_PROBE_PASS_ENV : 0;
+	}
 
 	if (p_debug_mode == RSE::VIEWPORT_DEBUG_DRAW_UNSHADED) {
 		ubo.flags |= SCENE_DATA_FLAGS_USE_AMBIENT_LIGHT;

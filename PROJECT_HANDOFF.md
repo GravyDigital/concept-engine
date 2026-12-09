@@ -186,6 +186,22 @@ Before this, DLSS reported "not enabled" and stayed off.
     project list is separate from stock Godot's. Game `user://` paths are unchanged.
   - Export templates are looked for there too: `%APPDATA%\Concept Engine\export_templates\<version>`, not
     stock Godot's folder. Install the Concept templates there.
+- **`rendering/lightmapping/reflection_probe_ambient`** (project setting, off by default, restart to change;
+  Forward+ only). It is for a lightmap that stands in for SDFGI (ConceptTest's live-GI bake,
+  `tools/bake/gi_capture_driver.gd` there). With it off, the renderer is stock. With it on:
+  - **Main pass:** a lightmapped surface takes a reflection probe's ambient over its lightmap, the way an
+    unlightmapped one takes it over the environment and GI (`scene_forward_clustered.glsl`, the
+    `#else` of `#if !defined(USE_LIGHTMAP)` after the reflection loop; scene flag `LIGHTMAP_PROBE_AMBIENT`, bit 9).
+    Stock skips probe ambient on lightmapped surfaces.
+  - **Reflection probe captures:** a lightmapped surface is lit by the environment's ambient, not its lightmap,
+    because a probe capture has no GI buffers and an unlightmapped surface gets the environment there (scene flag
+    `LIGHTMAP_PROBE_PASS_ENV`, bit 10, set in `RenderSceneDataRD::update_ubo` when a probe instance is given).
+    So the probes hold the same light with the bake on as with it off. Without this, the probes captured the
+    lightmapped town and held 30-70 % of their live ambient, and the baked shade came out 5-12 luma darker.
+  - Files: `scene_data_inc.glsl`, `render_scene_data_rd.h/.cpp`, `scene_forward_clustered.glsl`,
+    `rendering_server.cpp` (GLOBAL_DEF_RST), `doc/classes/ProjectSettings.xml`.
+- **`RenderingServer.viewport_sdfgi_sample`:** reads SDFGI's light at given points, as the renderer would
+  (section 5). The live-GI bake uses it.
 
 ## 4. Removed in the 2026-12-08 review (do not bring back without an A/B benchmark and a visual check)
 - **Changes to stock defaults:**

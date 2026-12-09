@@ -112,6 +112,8 @@ private:
 		SCENE_DATA_FLAGS_USE_UV2_MATERIAL = 1 << 6,
 		SCENE_DATA_FLAGS_USE_PANCAKE_SHADOWS = 1 << 7,
 		SCENE_DATA_FLAGS_IN_SHADOW_PASS = 1 << 8, // Only used by Forward+ renderer.
+		SCENE_DATA_FLAGS_LIGHTMAP_PROBE_AMBIENT = 1 << 9, // Concept Engine, Forward+ only: rendering/lightmapping/reflection_probe_ambient.
+		SCENE_DATA_FLAGS_LIGHTMAP_PROBE_PASS_ENV = 1 << 10, // Concept Engine: the same setting, in a reflection probe's capture.
 		SCENE_DATA_FLAGS_MAX
 	};
 
