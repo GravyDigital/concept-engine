@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="icon.png" width="200" alt="Concept Engine logo">
+</p>
+
 # Concept Engine
 
 **A custom game engine built on Godot 4.8 RC 2.** It adds NVIDIA and AMD upscaling,
