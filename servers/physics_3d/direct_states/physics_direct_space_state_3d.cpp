@@ -31,6 +31,9 @@
 #include "physics_direct_space_state_3d.h"
 
 #include "core/object/class_db.h"
+#include "core/object/worker_thread_pool.h" // Concept Engine: intersect_rays().
+#include "core/os/thread.h" // Concept Engine: intersect_rays().
+#include "core/templates/local_vector.h" // Concept Engine: intersect_rays().
 #include "core/variant/typed_array.h"
 
 Dictionary PhysicsDirectSpaceState3D::_intersect_ray(RequiredParam<PhysicsRayQueryParameters3D> p_ray_query) {
@@ -203,6 +206,147 @@ bool PhysicsDirectSpaceState3D::_get_rest_info_into(RequiredParam<PhysicsShapeQu
 	return rest_info(shape_query->get_parameters(), &result->result);
 }
 
+// Concept Engine: intersect_rays().
+
+// Below this many rays a WorkerThreadPool dispatch (35-50 us) costs more than the parallel casts save.
+static constexpr int INTERSECT_RAYS_PARALLEL_MIN = 64;
+// Rays per worker task: enough to amortize the per-task overhead, few enough to keep the threads balanced.
+static constexpr int INTERSECT_RAYS_CHUNK = 32;
+
+struct IntersectRaysBatch {
+	PhysicsDirectSpaceState3D *state = nullptr;
+	const PS3DT::RayParameters *parameters = nullptr;
+	const Vector3 *from = nullptr;
+	const Vector3 *to = nullptr;
+	int count = 0;
+	PS3DT::RayResult *results = nullptr;
+	uint8_t *hits = nullptr;
+};
+
+static void _intersect_rays_range(PhysicsDirectSpaceState3D *p_state, const PS3DT::RayParameters &p_parameters, const Vector3 *p_from, const Vector3 *p_to, int p_begin, int p_end, PS3DT::RayResult *r_results, uint8_t *r_hits) {
+	// A private copy per range, because from/to change per ray and other threads read p_parameters.
+	PS3DT::RayParameters parameters = p_parameters;
+	for (int i = p_begin; i < p_end; i++) {
+		parameters.from = p_from[i];
+		parameters.to = p_to[i];
+		r_hits[i] = p_state->intersect_ray(parameters, r_results[i]) ? 1 : 0;
+	}
+}
+
+static void _intersect_rays_task(void *p_userdata, uint32_t p_chunk) {
+	const IntersectRaysBatch *batch = static_cast<const IntersectRaysBatch *>(p_userdata);
+	const int begin = int(p_chunk) * INTERSECT_RAYS_CHUNK;
+	const int end = MIN(begin + INTERSECT_RAYS_CHUNK, batch->count);
+	_intersect_rays_range(batch->state, *batch->parameters, batch->from, batch->to, begin, end, batch->results, batch->hits);
+}
+
+void PhysicsDirectSpaceState3D::intersect_rays(const PS3DT::RayParameters &p_parameters, const Vector3 *p_from, const Vector3 *p_to, int p_count, PS3DT::RayResult *r_results, uint8_t *r_hits) {
+	ERR_FAIL_COND(p_count < 0);
+	if (p_count == 0) {
+		return;
+	}
+	ERR_FAIL_NULL(p_from);
+	ERR_FAIL_NULL(p_to);
+	ERR_FAIL_NULL(r_results);
+	ERR_FAIL_NULL(r_hits);
+
+	// Parallel only on the main thread (the one that owns physics when it isn't on its own thread), only with
+	// more than one worker, and only when the backend vouches for concurrent intersect_ray() calls.
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	if (p_count >= INTERSECT_RAYS_PARALLEL_MIN && pool != nullptr && pool->get_thread_count() > 1 && Thread::is_main_thread() && begin_parallel_queries()) {
+		IntersectRaysBatch batch;
+		batch.state = this;
+		batch.parameters = &p_parameters;
+		batch.from = p_from;
+		batch.to = p_to;
+		batch.count = p_count;
+		batch.results = r_results;
+		batch.hits = r_hits;
+
+		const int chunks = (p_count + INTERSECT_RAYS_CHUNK - 1) / INTERSECT_RAYS_CHUNK;
+		const WorkerThreadPool::GroupID group = pool->add_native_group_task(&_intersect_rays_task, &batch, chunks, -1, true);
+		pool->wait_for_group_task_completion(group);
+		return;
+	}
+
+	_intersect_rays_range(this, p_parameters, p_from, p_to, 0, p_count, r_results, r_hits);
+}
+
+Dictionary PhysicsDirectSpaceState3D::_intersect_rays(const PackedVector3Array &p_from, const PackedVector3Array &p_to, uint32_t p_collision_mask, bool p_collide_with_bodies, bool p_collide_with_areas, bool p_hit_from_inside, bool p_hit_back_faces, const TypedArray<RID> &p_exclude) {
+	ERR_FAIL_COND_V_MSG(p_from.size() != p_to.size(), Dictionary(), "intersect_rays: 'from' and 'to' must have the same size.");
+	const int count = p_from.size();
+
+	PS3DT::RayParameters parameters;
+	parameters.collision_mask = p_collision_mask;
+	parameters.collide_with_bodies = p_collide_with_bodies;
+	parameters.collide_with_areas = p_collide_with_areas;
+	parameters.hit_from_inside = p_hit_from_inside;
+	parameters.hit_back_faces = p_hit_back_faces;
+	for (int i = 0; i < p_exclude.size(); i++) {
+		parameters.exclude.insert(p_exclude[i]);
+	}
+
+	LocalVector<PS3DT::RayResult> results;
+	results.resize(count);
+	PackedByteArray hit;
+	hit.resize(count);
+	intersect_rays(parameters, p_from.ptr(), p_to.ptr(), count, results.ptr(), hit.ptrw());
+
+	PackedVector3Array position;
+	PackedVector3Array normal;
+	PackedInt64Array collider_id;
+	PackedInt32Array shape;
+	PackedInt32Array face_index;
+	position.resize(count);
+	normal.resize(count);
+	collider_id.resize(count);
+	shape.resize(count);
+	face_index.resize(count);
+	Vector3 *position_w = position.ptrw();
+	Vector3 *normal_w = normal.ptrw();
+	int64_t *collider_id_w = collider_id.ptrw();
+	int32_t *shape_w = shape.ptrw();
+	int32_t *face_index_w = face_index.ptrw();
+	const uint8_t *hit_r = hit.ptr();
+
+	int hit_count = 0;
+	for (int i = 0; i < count; i++) {
+		if (!hit_r[i]) {
+			position_w[i] = Vector3();
+			normal_w[i] = Vector3();
+			collider_id_w[i] = 0;
+			shape_w[i] = 0;
+			face_index_w[i] = -1;
+			continue;
+		}
+		const PS3DT::RayResult &r = results[i];
+		ObjectID id = r.collider_id;
+		if (id.is_null()) {
+			// GDExtension servers may still fill only the deprecated collider pointer.
+			Object *collider = r.get_collider();
+			if (collider != nullptr) {
+				id = collider->get_instance_id();
+			}
+		}
+		position_w[i] = r.position;
+		normal_w[i] = r.normal;
+		collider_id_w[i] = int64_t(uint64_t(id));
+		shape_w[i] = r.shape;
+		face_index_w[i] = r.face_index;
+		hit_count++;
+	}
+
+	Dictionary d;
+	d["hit"] = hit;
+	d["position"] = position;
+	d["normal"] = normal;
+	d["collider_id"] = collider_id;
+	d["shape"] = shape;
+	d["face_index"] = face_index;
+	d["hit_count"] = hit_count;
+	return d;
+}
+
 PhysicsDirectSpaceState3D::PhysicsDirectSpaceState3D() {
 }
 
@@ -220,4 +364,7 @@ void PhysicsDirectSpaceState3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("cast_motion_into", "parameters", "result"), &PhysicsDirectSpaceState3D::_cast_motion_into);
 	ClassDB::bind_method(D_METHOD("collide_shape_into", "parameters", "result"), &PhysicsDirectSpaceState3D::_collide_shape_into);
 	ClassDB::bind_method(D_METHOD("get_rest_info_into", "parameters", "result"), &PhysicsDirectSpaceState3D::_get_rest_info_into);
+
+	// Concept Engine
+	ClassDB::bind_method(D_METHOD("intersect_rays", "from", "to", "collision_mask", "collide_with_bodies", "collide_with_areas", "hit_from_inside", "hit_back_faces", "exclude"), &PhysicsDirectSpaceState3D::_intersect_rays, DEFVAL(UINT32_MAX), DEFVAL(true), DEFVAL(false), DEFVAL(false), DEFVAL(true), DEFVAL(TypedArray<RID>()));
 }

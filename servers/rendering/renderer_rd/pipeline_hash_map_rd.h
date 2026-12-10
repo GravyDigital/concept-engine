@@ -30,9 +30,7 @@
 
 #pragma once
 
-#include "core/config/engine.h"
 #include "core/object/worker_thread_pool.h"
-#include "core/os/os.h"
 #include "core/os/mutex.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
@@ -41,8 +39,11 @@
 #include "core/templates/rid.h"
 #include "core/templates/vector.h"
 #include "servers/rendering/rendering_device.h"
-#include "servers/rendering/renderer_rd/concept_pipeline_stats.h"
 #include "servers/rendering/rendering_server_enums.h"
+
+#ifdef DEBUG_ENABLED // Concept Engine: stall counting for main/concept_tools (debug and editor builds only).
+#include "servers/rendering/renderer_rd/concept_pipeline_stats.h"
+#endif
 
 #define PRINT_PIPELINE_COMPILATION_KEYS 0
 
@@ -194,9 +195,13 @@ public:
 			compile_pipeline(p_key, p_key_hash, p_source, p_wait_for_compilation);
 
 			if (p_wait_for_compilation) {
-				const uint64_t concept_wait_begin = OS::get_singleton()->get_ticks_usec(); // Concept Engine: stall time (concept_pipeline_stats.h).
+#ifdef DEBUG_ENABLED // Concept Engine: stall time (concept_pipeline_stats.h).
+				const uint64_t concept_wait_begin = ConceptPipelineStats::now_usec();
+#endif
 				wait_for_pipeline(p_key_hash);
-				ConceptPipelineStats::add_stall(OS::get_singleton()->get_ticks_usec() - concept_wait_begin, Engine::get_singleton()->get_process_frames());
+#ifdef DEBUG_ENABLED // Concept Engine.
+				ConceptPipelineStats::add_stall_since(concept_wait_begin);
+#endif
 				_add_new_pipelines_to_map();
 
 				e = hash_map.find(p_key_hash);

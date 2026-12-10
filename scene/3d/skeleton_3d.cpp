@@ -437,7 +437,51 @@ void Skeleton3D::_notification(int p_what) {
 					E->skeleton_version = version;
 				}
 
-				for (uint32_t i = 0; i < bind_count; i++) {
+				// Concept Engine: send the skin's bones in one skeleton_set_transforms call instead of one
+				// skeleton_bone_set_transform per bone (with a render thread, one queued command per bone).
+				// The floats are the ones skeleton_bone_set_transform would store for each bind, in the same
+				// layout and order, from the same transform expression, and the storage marks the skeleton
+				// dirty once either way, so the GPU sees the same data. If a bind points past the bones (the
+				// stock loop's ERR_CONTINUE case, which leaves that bind's old transform in place), fall back
+				// to the stock loop so that case behaves exactly as before too.
+				bool uploaded = false;
+				if (bind_count > 0) {
+					if (E->bone_transforms.size() != (int64_t)bind_count * 12) {
+						E->bone_transforms.resize(bind_count * 12);
+					}
+					float *dst = E->bone_transforms.ptrw();
+					uint32_t i = 0;
+					for (; i < bind_count; i++) {
+						uint32_t bone_index = E->skin_bone_indices_ptrs[i];
+						if (bone_index >= (uint32_t)len) {
+							break;
+						}
+						Transform3D bind_pose_transform = skin->get_bind_pose(i);
+						if (bonesptr[bone_index].is_skin_scaled) {
+							bind_pose_transform = bind_pose_transform.scaled(bonesptr[bone_index].skin_scale);
+						}
+						const Transform3D xform = bonesptr[bone_index].global_pose * bind_pose_transform;
+						float *dataptr = dst + i * 12;
+						dataptr[0] = xform.basis.rows[0][0];
+						dataptr[1] = xform.basis.rows[0][1];
+						dataptr[2] = xform.basis.rows[0][2];
+						dataptr[3] = xform.origin.x;
+						dataptr[4] = xform.basis.rows[1][0];
+						dataptr[5] = xform.basis.rows[1][1];
+						dataptr[6] = xform.basis.rows[1][2];
+						dataptr[7] = xform.origin.y;
+						dataptr[8] = xform.basis.rows[2][0];
+						dataptr[9] = xform.basis.rows[2][1];
+						dataptr[10] = xform.basis.rows[2][2];
+						dataptr[11] = xform.origin.z;
+					}
+					if (i == bind_count) {
+						rs->skeleton_set_transforms(skeleton, E->bone_transforms);
+						uploaded = true;
+					}
+				}
+
+				for (uint32_t i = 0; !uploaded && i < bind_count; i++) {
 					uint32_t bone_index = E->skin_bone_indices_ptrs[i];
 					ERR_CONTINUE(bone_index >= (uint32_t)len);
 					Transform3D bind_pose_transform = skin->get_bind_pose(i);
@@ -940,6 +984,55 @@ void Skeleton3D::set_bone_pose_scale(int p_bone, const Vector3 &p_scale) {
 	}
 }
 
+// Concept Engine: the same writes as set_bone_pose_position/rotation/scale on every bone, with the
+// dirty marking done once. Writing every bone dirties every global pose, which is what the per-bone
+// setters' subtree marking adds up to. No signal fires per bone (the per-bone setters fire none either);
+// skeleton_updated fires once on the deferred update, as for any pose change.
+void Skeleton3D::set_bone_poses(const PackedVector3Array &p_positions, const PackedVector4Array &p_rotations, const PackedVector3Array &p_scales) {
+	const int bone_size = bones.size();
+	ERR_FAIL_COND_MSG(!p_positions.is_empty() && p_positions.size() != bone_size, "set_bone_poses: positions must be empty or hold one Vector3 per bone.");
+	ERR_FAIL_COND_MSG(!p_rotations.is_empty() && p_rotations.size() != bone_size, "set_bone_poses: rotations must be empty or hold one quaternion (x, y, z, w) per bone.");
+	ERR_FAIL_COND_MSG(!p_scales.is_empty() && p_scales.size() != bone_size, "set_bone_poses: scales must be empty or hold one Vector3 per bone.");
+
+	// An empty array leaves that channel alone; nothing given is a no-op, as setting no bone would be.
+	const Vector3 *positions = p_positions.is_empty() ? nullptr : p_positions.ptr();
+	const Vector4 *rotations = p_rotations.is_empty() ? nullptr : p_rotations.ptr();
+	const Vector3 *scales = p_scales.is_empty() ? nullptr : p_scales.ptr();
+	if (!positions && !rotations && !scales) {
+		return;
+	}
+
+	Bone *bonesptr = bones.ptr();
+	for (int i = 0; i < bone_size; i++) {
+		Bone &bone = bonesptr[i];
+		if (modifier_updating) {
+			// Called from a modifier: keep the pre-modification pose for influence blending, as the
+			// per-bone setters do (they copy the same, not yet recomputed, pose_cache).
+			bone.make_bone_modified();
+		}
+		if (positions) {
+			bone.pose_position = positions[i];
+		}
+		if (rotations) {
+			const Vector4 &q = rotations[i];
+			bone.pose_rotation = Quaternion(q.x, q.y, q.z, q.w);
+		}
+		if (scales) {
+			bone.pose_scale = scales[i];
+		}
+		bone.pose_cache_dirty = true;
+	}
+
+	if (is_inside_tree()) {
+		_make_dirty();
+		// _make_bone_global_pose_subtree_dirty skips this while the process order is dirty (the rebuild
+		// dirties everything anyway, and bone_global_pose_dirty may not be sized for the bones yet).
+		if (!process_order_dirty) {
+			_make_bone_global_poses_dirty();
+		}
+	}
+}
+
 Vector3 Skeleton3D::get_bone_pose_position(int p_bone) const {
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX_V(p_bone, bone_size, Vector3());
@@ -1335,6 +1428,7 @@ void Skeleton3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_bone_pose_position", "bone_idx", "position"), &Skeleton3D::set_bone_pose_position);
 	ClassDB::bind_method(D_METHOD("set_bone_pose_rotation", "bone_idx", "rotation"), &Skeleton3D::set_bone_pose_rotation);
 	ClassDB::bind_method(D_METHOD("set_bone_pose_scale", "bone_idx", "scale"), &Skeleton3D::set_bone_pose_scale);
+	ClassDB::bind_method(D_METHOD("set_bone_poses", "positions", "rotations", "scales"), &Skeleton3D::set_bone_poses, DEFVAL(PackedVector4Array()), DEFVAL(PackedVector3Array())); // Concept Engine.
 
 	ClassDB::bind_method(D_METHOD("get_bone_pose_position", "bone_idx"), &Skeleton3D::get_bone_pose_position);
 	ClassDB::bind_method(D_METHOD("get_bone_pose_rotation", "bone_idx"), &Skeleton3D::get_bone_pose_rotation);

@@ -15,7 +15,8 @@
 /*                               127.0.0.1:<port>; changes nothing, writes  */
 /*                               only screenshots, into --inspect-dir <dir> */
 /*                               (default user://inspect)                   */
-/*   --inspect-write             adds /set /call /input to --inspect        */
+/*   --inspect-write             adds /set /call /input to --inspect; they  */
+/*                               need the token it prints (inspect_token.txt) */
 /*   --offscreen                 real rendering, but the window is never    */
 /*                               shown, never takes focus or the mouse, and */
 /*                               frames are drawn without being presented   */

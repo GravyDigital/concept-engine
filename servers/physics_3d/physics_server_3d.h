@@ -257,6 +257,16 @@ public:
 
 	virtual bool body_test_motion(RID p_body, const PS3DT::MotionParameters &p_parameters, PS3DT::MotionResult *r_result = nullptr) = 0;
 
+	// Concept Engine: parallel read-only queries for CharacterBody3D::move_and_slide_batch() and
+	// PhysicsBody3D::test_move_batch(). Call it on the main thread, outside a physics step, once per space
+	// the batch will query. It returns the server on which body_test_motion(), body_get_space() and
+	// body_get_collision_layer() may then be called from several WorkerThreadPool threads at once, for bodies
+	// in that space, for as long as the calling thread waits and nothing else changes physics state.
+	// nullptr means the backend can't promise that, so the caller runs serially. That is the default, so
+	// GodotPhysics3D, GDExtension servers and anything wrapped on a separate physics thread keep their
+	// stock (serial) behaviour. Not bound to ClassDB: C++ only, no GDExtension ABI change.
+	virtual PhysicsServer3D *begin_parallel_queries(RID p_space) { return nullptr; }
+
 	/* SOFT BODY */
 
 	virtual RID soft_body_create() = 0;

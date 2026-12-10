@@ -223,6 +223,8 @@ public:
 	virtual void skeleton_bone_set_transform_2d(RID p_skeleton, int p_bone, const Transform2D &p_transform) = 0;
 	virtual Transform2D skeleton_bone_get_transform_2d(RID p_skeleton, int p_bone) const = 0;
 	virtual void skeleton_set_base_transform_2d(RID p_skeleton, const Transform2D &p_base_transform) = 0;
+	// Concept Engine: all bones of a 3D skeleton at once, 12 floats a bone in skeleton_bone_set_transform's layout.
+	virtual void skeleton_set_transforms(RID p_skeleton, const Vector<float> &p_transforms) = 0;
 
 	virtual void skeleton_update_dependency(RID p_base, DependencyTracker *p_instance) = 0;
 

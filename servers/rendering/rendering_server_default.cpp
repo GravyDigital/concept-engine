@@ -136,20 +136,21 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 
 	GodotProfileZoneGrouped(_profile_zone, "rasterizer->end_frame");
 #ifdef STREAMLINE_ENABLED
+	// Reflex markers around submit and present. render_marker() sends them only when this frame runs with Reflex
+	// (decided once per frame), so this is a no-op without Streamline.
 	StreamlineManager *sl = StreamlineManager::get_singleton();
-	const bool sl_markers = sl != nullptr && sl->is_reflex_supported();
-	if (sl_markers) {
+	if (sl != nullptr) {
 		sl->render_marker(StreamlineManager::MARKER_RENDERSUBMIT_END);
 		if (p_swap_buffers) {
 			sl->render_marker(StreamlineManager::MARKER_PRESENT_START);
 		}
 	}
+#endif
 	RSG::rasterizer->end_frame(p_swap_buffers);
-	if (sl_markers && p_swap_buffers) {
+#ifdef STREAMLINE_ENABLED
+	if (sl != nullptr && p_swap_buffers) {
 		sl->render_marker(StreamlineManager::MARKER_PRESENT_END);
 	}
-#else
-	RSG::rasterizer->end_frame(p_swap_buffers);
 #endif
 
 #ifndef XR_DISABLED

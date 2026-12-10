@@ -91,10 +91,17 @@ private:
 	RendererRD::MFXSpatialContext *mfx_spatial_context = nullptr;
 #endif
 
-	// Handle for the DLSS / FSR 3.1 per-viewport state (history, contexts). 0 = none yet.
-	// A fresh handle after every reconfigure, so a resized viewport never reuses old history.
+	// Concept Engine: handle for the DLSS / FSR 3.1 per-viewport state (history, FSR context). 0 = none yet.
+	// Kept for the life of these buffers across reconfigures (sharpness, mipmap bias, MSAA, resize...): the SDKs
+	// follow size changes themselves. Released only when the scaling mode changes, or with the buffers.
 	uint32_t upscaler_viewport_id = 0;
+	// The sizes changed in a reconfigure: the upscaler drops its history on the next frame.
+	bool upscaler_reset_pending = false;
+	// Set every frame by RendererViewport: these buffers draw the 3D view shown in the main window (only that view
+	// may carry DLSS frame generation).
+	uint64_t frame_generation_priority = 0; // Concept Engine: see RendererViewport::_draw_viewport.
 	bool _uses_sdk_upscaler() const;
+	void _free_upscaler_viewport();
 
 	// Aliasing settings
 	RSE::ViewportMSAA msaa_3d = RSE::VIEWPORT_MSAA_DISABLED;
@@ -248,6 +255,14 @@ public:
 	_FORCE_INLINE_ Size2i get_target_size() const { return target_size; }
 	_FORCE_INLINE_ RSE::ViewportScaling3DMode get_scaling_3d_mode() const { return scaling_3d_mode; }
 	uint32_t get_upscaler_viewport_id();
+	// True once after a reconfigure that changed the sizes (the upscaler must drop its history).
+	bool take_upscaler_reset() {
+		const bool reset = upscaler_reset_pending;
+		upscaler_reset_pending = false;
+		return reset;
+	}
+	void set_frame_generation_priority(uint64_t p_priority) { frame_generation_priority = p_priority; }
+	uint64_t get_frame_generation_priority() const { return frame_generation_priority; }
 	_FORCE_INLINE_ float get_fsr_sharpness() const { return fsr_sharpness; }
 	_FORCE_INLINE_ RSE::ViewportMSAA get_msaa_3d() const { return msaa_3d; }
 	_FORCE_INLINE_ RD::TextureSamples get_texture_samples() const { return texture_samples; }

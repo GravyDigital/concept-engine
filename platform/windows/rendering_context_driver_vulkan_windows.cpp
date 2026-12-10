@@ -81,6 +81,11 @@ void RenderingContextDriverVulkanWindows::surface_destroy(SurfaceID p_surface) {
 	RenderingContextDriverVulkan::surface_destroy(p_surface);
 }
 
+void RenderingContextDriverVulkanWindows::streamline_surfaces_reset() {
+	// Streamline's DLL is gone: a window made later (a popup, a new native window) must not call into it.
+	streamline_create_surface_fn = nullptr;
+}
+
 void RenderingContextDriverVulkanWindows::streamline_surfaces_rebind(void *p_create_surface_fn) {
 	// Called before any swapchain exists (right after the device binds Streamline): swap each surface for one made the
 	// same way, through Streamline, so its frame generation knows the window.

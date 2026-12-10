@@ -50,6 +50,9 @@ String profile_path;
 int inspect_port = 0;
 String inspect_dir; // --inspect-dir: the only folder /screenshot writes to (default user://inspect).
 bool inspect_write = false; // --inspect-write: /set, /call and /input.
+// With --inspect-write: a random token every /set, /call and /input must carry (?token= or an X-Inspect-Token
+// header). Host/Origin checks only stop browsers; the token stops any other local process from driving the game.
+String inspect_token;
 bool log_json_prints = false; // --log-json-prints: print() and printerr() lines in the --log-json file too.
 String profile_frames_path; // --profile-gdscript-frames: the top functions of every frame.
 Ref<FileAccess> profile_frames_file;
@@ -189,11 +192,18 @@ ConceptJsonLogger *json_logger = nullptr;
    nothing in the game; the only thing it writes is /screenshot's PNG, and only into the inspect folder. With
    --inspect-write, /set, /call and /input change the game (a local tool driving a test run). Requests must name
    the inspector itself as Host and carry no Origin, so a web page in a browser can't reach it (no DNS
-   rebinding). /wait answers only after the given number of frames, or once pipelines have settled. */
+   rebinding). The write endpoints also need the token printed at start and saved as inspect_token.txt in the
+   inspect folder, and refuse values that would create objects or load resources (VariantParser's Object(...) and
+   Resource(...)), and methods that free nodes, change scripts or call other methods by name.
+   /wait answers only after the given number of frames, or once pipelines have settled. */
 
 struct InspectClient {
 	Ref<StreamPeerTCP> peer;
+	// The raw bytes until the header ends, then decoded once: a multibyte UTF-8 character can be split between
+	// two TCP reads, so decoding each read on its own would garble it.
+	LocalVector<uint8_t> raw;
 	String request;
+	bool header_complete = false;
 	CharString reply; // Sent without blocking the main thread, a piece per frame.
 	int sent = 0;
 	bool replying = false;
@@ -208,7 +218,12 @@ struct InspectClient {
 
 Ref<TCPServer> inspect_server;
 LocalVector<InspectClient> inspect_clients;
-HashSet<RID> measured_viewports;
+// /gpu turns on render-time measurement (it costs GPU timestamps and CPU time every frame) for each viewport it
+// reports, keyed by the Viewport's ObjectID so a freed viewport's RID is never touched again. Turned off once
+// /gpu hasn't been asked for GPU_MEASURE_IDLE_MSEC.
+HashMap<ObjectID, RID> measured_viewports;
+const uint64_t GPU_MEASURE_IDLE_MSEC = 5000;
+uint64_t gpu_last_poll_msec = 0;
 
 SceneTree *_tree() {
 	return Object::cast_to<SceneTree>(OS::get_singleton()->get_main_loop());
@@ -269,8 +284,7 @@ Variant _perf() {
 	{
 		// [[process frame, ms], ...] for each stall (the first 2048 of the run).
 		Array stall_log;
-		std::lock_guard<std::mutex> lock(ConceptPipelineStats::log_mutex);
-		for (const ConceptPipelineStats::Entry &e : ConceptPipelineStats::log) {
+		for (const ConceptPipelineStats::Entry &e : ConceptPipelineStats::copy_log()) {
 			Array row;
 			row.push_back((int64_t)e.frame);
 			row.push_back(e.usec / 1000.0);
@@ -365,14 +379,25 @@ Variant _gpu() {
 		vps.push_back(Object::cast_to<Viewport>(subs[i]));
 	}
 	RenderingServer *rs = RenderingServer::get_singleton();
+	gpu_last_poll_msec = OS::get_singleton()->get_ticks_msec();
+	// Forget viewports freed since the last poll (their RIDs are gone with them).
+	LocalVector<ObjectID> gone;
+	for (const KeyValue<ObjectID, RID> &kv : measured_viewports) {
+		if (!ObjectDB::get_instance(kv.key)) {
+			gone.push_back(kv.key);
+		}
+	}
+	for (const ObjectID &id : gone) {
+		measured_viewports.erase(id);
+	}
 	for (Viewport *vp : vps) {
 		if (!vp) {
 			continue;
 		}
 		const RID rid = vp->get_viewport_rid();
-		if (!measured_viewports.has(rid)) {
+		if (!measured_viewports.has(vp->get_instance_id())) {
 			rs->viewport_set_measure_render_time(rid, true);
-			measured_viewports.insert(rid);
+			measured_viewports.insert(vp->get_instance_id(), rid);
 		}
 		Dictionary d;
 		d["path"] = String(vp->get_path());
@@ -470,18 +495,102 @@ Node *_find(const String &p_path) {
 	return tree && tree->get_root() ? tree->get_root()->get_node_or_null(NodePath(p_path)) : nullptr;
 }
 
+// VariantParser builds an object from Object(Type, ...) and loads a file from Resource("path") (running any script
+// it is or holds), so text naming those is refused before parsing. Checked as whole words anywhere, strings
+// included: a false refusal is harmless, a missed one isn't.
+bool _text_can_make_objects(const String &p_text) {
+	static const char *const WORDS[] = { "Object", "Resource", "SubResource", "ExtResource" };
+	for (const char *w : WORDS) {
+		const String word = w;
+		for (int at = p_text.find(word); at >= 0; at = p_text.find(word, at + 1)) {
+			const int end = at + word.length();
+			if ((at == 0 || !is_ascii_identifier_char(p_text[at - 1])) && (end >= p_text.length() || !is_ascii_identifier_char(p_text[end]))) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+// Whether a parsed value holds an object anywhere (a second line of defence behind _text_can_make_objects).
+bool _holds_object(const Variant &p_value, int p_depth = 0) {
+	if (p_depth > 64) {
+		return true;
+	}
+	switch (p_value.get_type()) {
+		case Variant::OBJECT:
+			return true;
+		case Variant::ARRAY: {
+			const Array a = p_value;
+			if (a.get_typed_script() != Variant()) {
+				return true;
+			}
+			for (int i = 0; i < a.size(); i++) {
+				if (_holds_object(a[i], p_depth + 1)) {
+					return true;
+				}
+			}
+			return false;
+		}
+		case Variant::DICTIONARY: {
+			const Dictionary d = p_value;
+			if (d.get_typed_key_script() != Variant() || d.get_typed_value_script() != Variant()) {
+				return true;
+			}
+			for (const KeyValue<Variant, Variant> &kv : d) {
+				if (_holds_object(kv.key, p_depth + 1) || _holds_object(kv.value, p_depth + 1)) {
+					return true;
+				}
+			}
+			return false;
+		}
+		default:
+			return false;
+	}
+}
+
 // A value in Godot's text format (5, 1.5, true, "text", Vector3(1, 2, 3), [1, 2]); anything that doesn't parse is
-// taken as a plain string.
-Variant _parse_value(const String &p_text) {
+// taken as a plain string. Returns false (with r_error set) for text or values that would create objects.
+bool _parse_value(const String &p_text, Variant &r_value, String &r_error) {
+	if (_text_can_make_objects(p_text)) {
+		r_error = "values may not contain Object, Resource, SubResource or ExtResource (they create objects or load files)";
+		return false;
+	}
 	VariantParser::StreamString ss;
 	ss.s = p_text;
 	String err;
 	int line = 0;
 	Variant v;
 	if (VariantParser::parse(&ss, v, err, line) != OK) {
-		return p_text;
+		r_value = p_text;
+		return true;
 	}
-	return v;
+	if (_holds_object(v)) {
+		r_error = "values may not hold objects";
+		return false;
+	}
+	r_value = v;
+	return true;
+}
+
+// Methods /call refuses: they free nodes (the root too, which crashes the game), swap scripts (which runs any code),
+// or call another method or property by name, which would get around this list.
+bool _method_refused(const String &p_method, const Array &p_args) {
+	static const char *const REFUSED[] = {
+		"free", "queue_free", "set_script", "notification", "propagate_notification",
+		"call", "callv", "call_deferred", "call_deferredv", "call_thread_safe", "call_deferred_thread_group", "propagate_call",
+		"rpc", "rpc_id", "emit_signal", "connect", "add_user_signal"
+	};
+	for (const char *m : REFUSED) {
+		if (p_method == m) {
+			return true;
+		}
+	}
+	// The set family is allowed, except on the script (/set refuses it the same way).
+	if (p_method == "set" || p_method == "set_deferred" || p_method == "set_thread_safe" || p_method == "set_deferred_thread_group" || p_method == "set_indexed") {
+		return p_args.is_empty() || String(p_args[0]).get_slicec(':', 0).strip_edges() == "script";
+	}
+	return false;
 }
 
 String _short(const Variant &p_value) {
@@ -497,8 +606,18 @@ Variant _set(const Dictionary &p_query) {
 		d["error"] = "give /set?path=/root/...&prop=name&value=<Godot text value>";
 		return d;
 	}
+	if (prop.get_slicec(':', 0).strip_edges() == "script") {
+		d["error"] = "the script can't be set through the inspector";
+		return d;
+	}
+	Variant value;
+	String err;
+	if (!_parse_value(String(p_query.get("value", "")), value, err)) {
+		d["error"] = err;
+		return d;
+	}
 	bool valid = false;
-	n->set(prop, _parse_value(String(p_query.get("value", ""))), &valid);
+	n->set(prop, value, &valid);
 	d["ok"] = valid;
 	d["value"] = _short(n->get(prop));
 	return d;
@@ -516,9 +635,18 @@ Variant _call(const Dictionary &p_query) {
 		d["error"] = vformat("%s has no method %s", String(n->get_path()), method);
 		return d;
 	}
-	const Variant args = _parse_value(String(p_query.get("args", "[]")));
+	Variant args;
+	String err;
+	if (!_parse_value(String(p_query.get("args", "[]")), args, err)) {
+		d["error"] = err;
+		return d;
+	}
 	if (args.get_type() != Variant::ARRAY) {
 		d["error"] = "args must be an array, e.g. [1, \"a\"]";
+		return d;
+	}
+	if (_method_refused(method, args)) {
+		d["error"] = "the inspector doesn't call " + method + " (it frees nodes, changes scripts or calls other methods by name)";
 		return d;
 	}
 	d["result"] = _short(n->callv(method, args));
@@ -616,6 +744,30 @@ bool _request_allowed(const String &p_request) {
 	return host == "127.0.0.1:" + port || host == "localhost:" + port;
 }
 
+// A request header's value ("" when absent).
+String _header(const String &p_request, const String &p_key) {
+	const Vector<String> lines = p_request.split("\n", false);
+	for (int i = 1; i < lines.size(); i++) {
+		const String line = lines[i].strip_edges();
+		if (line.get_slicec(':', 0).strip_edges().to_lower() == p_key) {
+			return line.substr(line.find_char(':') + 1).strip_edges();
+		}
+	}
+	return String();
+}
+
+// Compared in constant time, so the answer's timing says nothing about how much of a guess was right.
+bool _token_ok(const String &p_given) {
+	if (inspect_token.is_empty() || p_given.length() != inspect_token.length()) {
+		return false;
+	}
+	char32_t diff = 0;
+	for (int i = 0; i < p_given.length(); i++) {
+		diff |= p_given[i] ^ inspect_token[i];
+	}
+	return diff == 0;
+}
+
 const char *FORBIDDEN = "HTTP/1.0 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden";
 
 // "GET /path?query HTTP/1.x"
@@ -625,7 +777,9 @@ void _parse_request(const String &p_request, String &r_path, Dictionary &r_query
 	if (target.contains_char('?')) {
 		const Vector<String> pairs = target.get_slicec('?', 1).split("&", false);
 		for (const String &kv : pairs) {
-			r_query[kv.get_slicec('=', 0).uri_decode()] = kv.get_slicec('=', 1).uri_decode();
+			// Everything after the first '=' is the value (it may hold more); uri_decode also turns '+' into a space.
+			const int eq = kv.find_char('=');
+			r_query[(eq < 0 ? kv : kv.substr(0, eq)).uri_decode()] = eq < 0 ? String() : kv.substr(eq + 1).uri_decode();
 		}
 	}
 }
@@ -647,8 +801,16 @@ String _answer(const String &p_request) {
 		Dictionary d;
 		d["endpoints"] = String("/perf, /tree?root=/root&depth=3, /node?path=/root/..., /gpu, /errors, /screenshot?name=<file.png>, "
 								"/wait?frames=N or /wait?settled=1[&timeout_frames=N]");
+		d["costs"] = String("/gpu turns on render-time measurement for every viewport (GPU timestamps and CPU time each frame) "
+							"until it hasn't been polled for 5 s; /screenshot reads the frame back from the GPU synchronously, a hitch. "
+							"Leave both out of timed runs.");
 		d["write_endpoints"] = inspect_write ? String("/set?path=&prop=&value=, /call?path=&method=&args=[...], "
-													  "/input?action=|key=|mouse_motion=dx,dy|mouse_button=N [&pressed=0/1]")
+													  "/input?action=|key=|mouse_motion=dx,dy|mouse_button=N [&pressed=0/1]. "
+													  "Each needs &token=<token> (or an X-Inspect-Token header): the token printed at start "
+													  "and saved as inspect_token.txt in inspect_dir. Values may not create objects or load "
+													  "resources (Object(...), Resource(...)); /set refuses prop=script; /call refuses free, "
+													  "queue_free, set_script, notification, call/callv/call_deferred and the like, "
+													  "emit_signal, connect, rpc, and set/set_deferred on script.")
 											 : String("off (start with --inspect-write)");
 		d["inspect_dir"] = _inspect_dir_abs();
 		d["offscreen"] = offscreen;
@@ -672,6 +834,10 @@ String _answer(const String &p_request) {
 		if (!inspect_write) {
 			Dictionary d;
 			d["error"] = path + " changes the game: start it with --inspect-write as well";
+			body = d;
+		} else if (!_token_ok(query.has("token") ? String(query["token"]) : _header(p_request, "x-inspect-token"))) {
+			Dictionary d;
+			d["error"] = path + " needs the inspector's token (&token=..., or an X-Inspect-Token header): see inspect_token.txt in " + _inspect_dir_abs();
 			body = d;
 		} else if (path == "/set") {
 			body = _set(query);
@@ -894,6 +1060,24 @@ void ConceptTools::on_start() {
 		inspect_server.instantiate();
 		if (inspect_server->listen(inspect_port, IPAddress("127.0.0.1")) == OK) {
 			print_line(vformat("Concept: inspector on http://127.0.0.1:%d/ (%s).", inspect_port, inspect_write ? "with /set /call /input" : "read-only"));
+			if (inspect_write) {
+				uint8_t bytes[16];
+				if (OS::get_singleton()->get_entropy(bytes, sizeof(bytes)) == OK) {
+					inspect_token = String::hex_encode_buffer(bytes, sizeof(bytes));
+				}
+				if (inspect_token.is_empty()) {
+					ERR_PRINT("Concept: no random bytes for the inspector's token; /set /call /input stay off.");
+				} else {
+					const String dir = _inspect_dir_abs();
+					DirAccess::make_dir_recursive_absolute(dir);
+					const String token_path = dir.path_join("inspect_token.txt");
+					Ref<FileAccess> f = FileAccess::open(token_path, FileAccess::WRITE);
+					if (f.is_valid()) {
+						f->store_string(inspect_token);
+					}
+					print_line(vformat("Concept: inspector write token %s (also in %s); give it as &token= on /set /call /input.", inspect_token, token_path));
+				}
+			}
 		} else {
 			ERR_PRINT(vformat("Concept: the inspector couldn't listen on 127.0.0.1:%d (in use?).", inspect_port));
 			inspect_server.unref();
@@ -902,6 +1086,8 @@ void ConceptTools::on_start() {
 }
 
 void ConceptTools::iteration() {
+	// For pipeline stalls counted on other threads (concept_pipeline_stats.h).
+	ConceptPipelineStats::set_frame(Engine::get_singleton()->get_process_frames());
 	if (inspect_port > 0 || offscreen || !log_json_path.is_empty() || !profile_path.is_empty() || profile_frames_file.is_valid()) {
 		_track_pipelines();
 	}
@@ -918,20 +1104,40 @@ void ConceptTools::iteration() {
 		}
 	}
 	const uint64_t now = OS::get_singleton()->get_ticks_msec();
+	if (!measured_viewports.is_empty() && now - gpu_last_poll_msec > GPU_MEASURE_IDLE_MSEC) {
+		// /gpu has stopped asking: measuring costs frame time, so it goes back off (only on viewports still alive).
+		RenderingServer *rs = RenderingServer::get_singleton();
+		for (const KeyValue<ObjectID, RID> &kv : measured_viewports) {
+			if (rs && ObjectDB::get_instance(kv.key)) {
+				rs->viewport_set_measure_render_time(kv.value, false);
+			}
+		}
+		measured_viewports.clear();
+	}
 	for (int64_t i = int64_t(inspect_clients.size()) - 1; i >= 0; i--) {
 		InspectClient &c = inspect_clients[i];
 		c.peer->poll();
 		bool done = c.peer->get_status() != StreamPeerSocket::STATUS_CONNECTED || now - c.since > 3000;
 		if (!done && !c.replying) {
 			const int avail = c.peer->get_available_bytes();
-			if (avail > 0) {
-				Vector<uint8_t> buf;
-				buf.resize(avail);
+			// Never more than one byte past the 8 KB header limit, however much a client sends at once.
+			const int take = MIN(avail, 8193 - int(c.raw.size()));
+			if (take > 0 && !c.header_complete) {
+				const uint32_t old_size = c.raw.size();
+				c.raw.resize(old_size + take);
 				int got = 0;
-				c.peer->get_partial_data(buf.ptrw(), avail, got);
-				c.request += String::utf8((const char *)buf.ptr(), got);
+				c.peer->get_partial_data(c.raw.ptr() + old_size, take, got);
+				c.raw.resize(old_size + MAX(got, 0));
+				// The header ends at the first empty line; only then is the request decoded, once.
+				for (uint32_t k = 1; k < c.raw.size(); k++) {
+					if (c.raw[k] == '\n' && (c.raw[k - 1] == '\n' || (k >= 3 && c.raw[k - 1] == '\r' && c.raw[k - 2] == '\n' && c.raw[k - 3] == '\r'))) {
+						c.request = String::utf8((const char *)c.raw.ptr(), k + 1);
+						c.header_complete = true;
+						break;
+					}
+				}
 			}
-			if (!c.waiting && (c.request.contains("\r\n\r\n") || c.request.contains("\n\n"))) {
+			if (!c.waiting && c.header_complete) {
 				String path;
 				Dictionary query;
 				_parse_request(c.request, path, query);
@@ -947,7 +1153,7 @@ void ConceptTools::iteration() {
 					c.sent = 0;
 					c.replying = true;
 				}
-			} else if (c.request.length() > 8192) {
+			} else if (!c.header_complete && c.raw.size() > 8192) {
 				done = true;
 			}
 			if (c.waiting) {

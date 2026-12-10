@@ -361,6 +361,17 @@
 				Sets the pose scale of the bone at [param bone_idx] to [param scale].
 			</description>
 		</method>
+		<method name="set_bone_poses">
+			<return type="void" />
+			<param index="0" name="positions" type="PackedVector3Array" />
+			<param index="1" name="rotations" type="PackedVector4Array" default="PackedVector4Array()" />
+			<param index="2" name="scales" type="PackedVector3Array" default="PackedVector3Array()" />
+			<description>
+				[i]Concept Engine only.[/i] Sets the pose of every bone in one call: the same as calling [method set_bone_pose_position], [method set_bone_pose_rotation] and [method set_bone_pose_scale] for each bone, with the skeleton marked dirty once. Each array must be empty, which leaves that part of every bone's pose unchanged, or hold exactly one entry per bone, in bone index order; otherwise nothing is changed and an error is printed. [param rotations] holds quaternions as [Vector4] ([code]x, y, z, w[/code]), unnormalized values are stored as given, like [method set_bone_pose_rotation] does.
+				Modifiers, [member show_rest_only], disabled bones ([method set_bone_enabled]) and physical bones behave exactly as with the per-bone setters. No signal is emitted per bone; [signal skeleton_updated] is emitted once on the next update, as for any pose change.
+				[b]Note:[/b] Not in stock Godot. A script that must also run on stock can check [code]has_method("set_bone_poses")[/code].
+			</description>
+		</method>
 		<method name="set_bone_rest">
 			<return type="void" />
 			<param index="0" name="bone_idx" type="int" />

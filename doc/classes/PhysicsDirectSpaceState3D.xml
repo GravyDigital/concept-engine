@@ -125,6 +125,27 @@
 				If the ray hits a shape, this method returns [code]true[/code] and writes the intersection information into the [PhysicsIntersectRayResult3D] object passed in [param result]. If nothing is hit, it returns [code]false[/code].
 			</description>
 		</method>
+		<method name="intersect_rays">
+			<return type="Dictionary" />
+			<param index="0" name="from" type="PackedVector3Array" />
+			<param index="1" name="to" type="PackedVector3Array" />
+			<param index="2" name="collision_mask" type="int" default="4294967295" />
+			<param index="3" name="collide_with_bodies" type="bool" default="true" />
+			<param index="4" name="collide_with_areas" type="bool" default="false" />
+			<param index="5" name="hit_from_inside" type="bool" default="false" />
+			<param index="6" name="hit_back_faces" type="bool" default="true" />
+			<param index="7" name="exclude" type="RID[]" default="[]" />
+			<description>
+				[b]Concept Engine only.[/b] Casts many rays at once, ray [code]i[/code] going from [code]from[i][/code] to [code]to[i][/code] (both arrays must be the same size), all with the same filter settings, which mean the same as in [PhysicsRayQueryParameters3D]. Each ray gives the same hit as [method intersect_ray], but no dictionary is made per ray: the result is one dictionary of packed arrays, each with one entry per ray:
+				[code]hit[/code]: [PackedByteArray], [code]1[/code] if the ray hit something, else [code]0[/code].
+				[code]position[/code], [code]normal[/code]: [PackedVector3Array], the intersection point and the surface normal there.
+				[code]collider_id[/code]: [PackedInt64Array], the instance ID of the object that was hit ([code]0[/code] if none).
+				[code]shape[/code], [code]face_index[/code]: [PackedInt32Array], the shape index and face index of the hit, as in [method intersect_ray].
+				[code]hit_count[/code]: [int], the number of rays that hit.
+				Entries of rays that hit nothing are zero ([code]face_index[/code] is [code]-1[/code]).
+				With 64 rays or more, called on the main thread, with Jolt Physics and no separate physics thread, the rays are cast on [WorkerThreadPool] threads while this thread waits. Otherwise, and with other physics engines or GDExtension engines (which only need to implement [code]_intersect_ray[/code]), they are cast one after the other. The results are the same either way.
+			</description>
+		</method>
 		<method name="intersect_shape">
 			<return type="Dictionary[]" />
 			<param index="0" name="parameters" type="PhysicsShapeQueryParameters3D" />

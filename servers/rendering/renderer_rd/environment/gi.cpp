@@ -1906,8 +1906,11 @@ PackedFloat32Array GI::SDFGI::sample_points(const Vector3 &p_origin, const Packe
 	PackedFloat32Array ret;
 	ERR_FAIL_COND_V_MSG(p_points.size() == 0 || p_points.size() % 6 != 0, ret, "viewport_sdfgi_sample: points must be 6 floats each (position, normal).");
 	ERR_FAIL_COND_V_MSG(p_mode < 0 || p_mode > 1, ret, "viewport_sdfgi_sample: mode must be 0 (surface) or 1 (free-space probe).");
-	ERR_FAIL_COND_V_MSG(p_min_cascade >= int(cascades.size()), ret, vformat("viewport_sdfgi_sample: min_cascade must be -1 or below the cascade count (%d).", int(cascades.size())));
-	const uint32_t count = p_points.size() / 6;
+	ERR_FAIL_COND_V_MSG(p_min_cascade < -1 || p_min_cascade >= int(cascades.size()), ret, vformat("viewport_sdfgi_sample: min_cascade must be -1 or below the cascade count (%d).", int(cascades.size())));
+	// One dispatch of 64-wide groups, and Vulkan only guarantees 65535 groups in X: split bigger batches in the caller.
+	const int64_t max_points = int64_t(65535) * 64;
+	ERR_FAIL_COND_V_MSG(p_points.size() / 6 > max_points, ret, vformat("viewport_sdfgi_sample: at most %d points a call (%d given); split the batch.", max_points, p_points.size() / 6));
+	const uint32_t count = uint32_t(p_points.size() / 6);
 
 	if (gi->sdfgi_shader.sample_shader.is_null()) {
 		Vector<String> modes;
@@ -2005,9 +2008,12 @@ PackedFloat32Array GI::SDFGI::sample_points(const Vector3 &p_origin, const Packe
 	rd->compute_list_end();
 
 	Vector<uint8_t> out_bytes = rd->buffer_get_data(out_buffer);
-	ret.resize(count * 16);
-	if (out_bytes.size() == int64_t(count * 64)) {
-		memcpy(ret.ptrw(), out_bytes.ptr(), count * 64);
+	// Zeroed, so a failed read-back gives "nothing found" (found = 0) rather than uninitialized memory.
+	ret.resize_initialized(count * 16);
+	if (out_bytes.size() == int64_t(count) * 64) {
+		memcpy(ret.ptrw(), out_bytes.ptr(), size_t(count) * 64);
+	} else {
+		ERR_PRINT(vformat("viewport_sdfgi_sample: read back %d bytes, expected %d; returning zeros.", out_bytes.size(), int64_t(count) * 64));
 	}
 
 	rd->free_rid(uniform_set);

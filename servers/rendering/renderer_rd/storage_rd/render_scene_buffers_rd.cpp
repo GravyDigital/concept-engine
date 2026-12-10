@@ -49,6 +49,7 @@ RenderSceneBuffersRD::RenderSceneBuffersRD() {
 }
 
 RenderSceneBuffersRD::~RenderSceneBuffersRD() {
+	_free_upscaler_viewport(); // Concept Engine
 	cleanup();
 
 	data_buffers.clear();
@@ -147,22 +148,25 @@ uint32_t RenderSceneBuffersRD::get_upscaler_viewport_id() {
 	return upscaler_viewport_id;
 }
 
-void RenderSceneBuffersRD::cleanup() {
+void RenderSceneBuffersRD::_free_upscaler_viewport() {
 	// Release this viewport's DLSS / FSR 3.1 state once the frames in flight are done with it.
-	if (upscaler_viewport_id != 0) {
+	if (upscaler_viewport_id == 0) {
+		return;
+	}
 #ifdef STREAMLINE_ENABLED
-		if (StreamlineManager::get_singleton() != nullptr) {
-			StreamlineManager::get_singleton()->queue_free_viewport(upscaler_viewport_id);
-		}
+	if (StreamlineManager::get_singleton() != nullptr) {
+		StreamlineManager::get_singleton()->queue_free_viewport(upscaler_viewport_id);
+	}
 #endif
 #ifdef FIDELITYFX_ENABLED
-		if (FidelityFXManager::get_singleton() != nullptr) {
-			FidelityFXManager::get_singleton()->queue_free_viewport(upscaler_viewport_id);
-		}
-#endif
-		upscaler_viewport_id = 0;
+	if (FidelityFXManager::get_singleton() != nullptr) {
+		FidelityFXManager::get_singleton()->queue_free_viewport(upscaler_viewport_id);
 	}
+#endif
+	upscaler_viewport_id = 0;
+}
 
+void RenderSceneBuffersRD::cleanup() {
 	// Free our data buffers (but don't destroy them)
 	for (KeyValue<StringName, Ref<RenderBufferCustomDataRD>> &E : data_buffers) {
 		E.value->free_data();
@@ -195,6 +199,15 @@ void RenderSceneBuffersRD::configure(const RenderSceneBuffersConfiguration *p_co
 
 	render_target = p_config->get_render_target();
 	force_hdr = texture_storage->render_target_is_using_hdr(render_target);
+
+	// Concept Engine: the DLSS / FSR 3.1 state survives a reconfigure, so moving a sharpness slider doesn't re-create the
+	// FSR context every tick. A new scaling mode starts afresh; new sizes keep the id but drop the history.
+	if (p_config->get_scaling_3d_mode() != scaling_3d_mode) {
+		_free_upscaler_viewport();
+	}
+	if (p_config->get_target_size() != target_size || p_config->get_internal_size() != internal_size) {
+		upscaler_reset_pending = true;
+	}
 
 	target_size = p_config->get_target_size();
 	internal_size = p_config->get_internal_size();

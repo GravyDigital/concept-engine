@@ -18,9 +18,9 @@ No stock default is changed. Every engine-level speed-up must hold without chang
 | Option | Where | What it does |
 | --- | --- | --- |
 | `use_mimalloc=yes` | `SConstruct`, `platform/windows/detect.py`, `core/os/SCsub`, `core/os/memory.cpp` | `Memory::alloc_static` and friends use mimalloc 3.7.2 (`thirdparty/mimalloc`). |
-| `x86_64_avx2=yes` | `SConstruct`, `platform/windows/SCsub`, `platform/windows/cpu_feature_validation.c`, `core/os/SCsub` | Whole engine compiled with `/arch:AVX2` instead of the stock SSE4.2 baseline. MSVC keeps `/fp:strict`, so there is no FMA contraction and float results match stock. The entry shim checks AVX/AVX2/FMA/BMI1/BMI2/F16C/LZCNT/MOVBE plus OS YMM support, and shows a message and exits on older CPUs. The shim and mimalloc (which starts from a TLS callback, before the shim) are built without AVX2 and outside LTO. |
+| `x86_64_avx2=yes` | `SConstruct`, `platform/windows/SCsub`, `platform/windows/cpu_feature_validation.c`, `core/os/SCsub` | Whole engine compiled with `/arch:AVX2` instead of the stock SSE4.2 baseline. MSVC keeps `/fp:strict`, so there is no FMA contraction and float results match stock. The entry shim checks AVX/AVX2/FMA/BMI1/BMI2/F16C/LZCNT/MOVBE plus OS YMM support, and shows a message and exits on older CPUs. The shim and mimalloc (which starts from a TLS callback, before the shim) are built as plain x86-64 (no `/arch`) and outside LTO, so an old CPU gets the message, not a crash. Windows only: SConstruct refuses it on other platforms, which have no CPU check. Any change of a file's ISA goes through `methods.use_baseline_isa()` (`level="sse4.2"\|"x86-64"`, `strip_lto`); there are no other per-file `/arch` flags. |
 | `lto=full` | stock option | Whole-program optimisation. |
-| `pgo=none\|generate\|use` | `SConstruct`, `platform/windows/detect.py` | MSVC `/GL` + `/LTCG /GENPROFILE` / `/LTCG /USEPROFILE`, or LLVM `-fprofile-instr-*`. The shipped release template is built with `pgo=use` (see "PGO" below): it is what makes it faster than the official template on the CPU. |
+| `pgo=none\|generate\|use` | `SConstruct`, `platform/windows/detect.py` | MSVC `/GL` + `/LTCG /GENPROFILE` / `/LTCG /USEPROFILE`. MSVC's own compiler only (SConstruct refuses it with MinGW or `use_llvm`; `use_mimalloc` is MSVC-only too). The shipped release template is built with `pgo=use` (see "PGO" below): it is what makes it faster than the official template on the CPU. |
 | `/Ob3` on the GDScript VM | `modules/gdscript/SCsub` | Stronger inlining for `gdscript_vm.cpp` and `gdscript_function.cpp` (MSVC only). |
 
 Profiles:
@@ -114,10 +114,15 @@ DLLs, a stereo viewport, or the Mobile/Compatibility renderer. DLSS/FSR 3 viewpo
     `driver_callback_add`. Inputs are read in SHADER_READ_ONLY layout; the output is written in GENERAL.
   - Before it, `CopyEffects::derive_invalid_motion_vectors` fills sky / unwritten motion vectors
     the same way FSR 2.2 does. That shader is compiled on first use.
-  - Each `RenderSceneBuffersRD` gets its own upscaler viewport id. A resize makes a new id, and the old
-    one's resources are freed four frames later.
+  - Each `RenderSceneBuffersRD` gets its own upscaler viewport id and keeps it for its life; it changes only when
+    the scaling mode changes (the old one's resources are freed four frames later). A size change keeps the id:
+    FSR re-creates its context only when the sizes change, DLSS takes sizes through its options, and the history
+    resets for one frame. Other reconfigures (sharpness, mip bias, AA) keep both context and history.
   - A camera cut resets the history: more than 5 m of movement or roughly 75° of rotation in one frame.
   - If an evaluate fails, a bilinear blit fills the output instead, so it is never left undefined.
+- **Reflex threading:** the main thread only records the requested mode. The render thread sends Reflex options (in
+  `begin_render_frame`). `begin_frame` stores the mode it acted on with the frame token (a ring of 8 slots), and the
+  render thread's markers use that, so the six markers of one frame always agree.
 - **Settings:**
   - `rendering/scaling_3d/dlss_preset`: 0 = NVIDIA default, 1 = force K, 2 = force J.
   - `rendering/anti_aliasing/reflex_mode`: 0 = off (default), 1 = on, 2 = on + boost.
@@ -136,8 +141,13 @@ DLLs, a stereo viewport, or the Mobile/Compatibility renderer. DLSS/FSR 3 viewpo
 - **Runtime:** `StreamlineManager.set_frame_generation(multiplier)` (0 off, 2..`get_frame_generation_max()`; 6x on an
   RTX 50). Turning it on loads DLSS-G and turning it off unloads it, each in a swapchain re-creation the driver
   forces (`take_swapchain_rebuild` / `swapchain_before_create`, GPU idle). It runs on the DLSS/DLAA view only; with
-  no DLSS evaluate for 3 frames (FSR, a menu) it stops and unloads, and comes back with DLSS. Reflex is forced on
-  while it runs. Depth and motion vectors are tagged `eOnlyValidNow` while it runs. A real swapchain re-creation
+  no DLSS evaluate for 3 frames (FSR, a menu) it stops and unloads, and comes back with DLSS. It rides on one DLSS view,
+  chosen from the last frame's candidates: the main window's root view if it has DLSS, otherwise the largest DLSS
+  SubViewport (ConceptTest draws its world in a full-screen SubViewport, `WorldView`; a scope camera's smaller one
+  never takes it). Views in other windows never do. The swapchain hooks act only on the main
+  window's swapchain, so popups and secondary windows don't touch it. Freeing the viewport that carries it (a quality
+  or scale change) stops it at once. A failed DLSS-G load or unload turns frame generation off for the rest of the
+  run. Reflex is forced on while DLSS-G is loaded. Depth and motion vectors are tagged `eOnlyValidNow` while it runs. A real swapchain re-creation
   (resize) turns it off first; the retries of a minimized window don't.
 - **Not done:** no hudless buffer or UI tag, so HUD elements may smear in generated frames.
 - **Measured (ConceptTest, SALTSTEP 1080p DLSS Quality, RTX 5080, window in front):** loaded-but-off vs setting off,
@@ -223,7 +233,65 @@ Before this, DLSS reported "not enabled" and stayed off.
   - Files: `scene_data_inc.glsl`, `render_scene_data_rd.h/.cpp`, `scene_forward_clustered.glsl`,
     `rendering_server.cpp` (GLOBAL_DEF_RST), `doc/classes/ProjectSettings.xml`.
 - **`RenderingServer.viewport_sdfgi_sample`:** reads SDFGI's light at given points, as the renderer would
-  (section 5). The live-GI bake uses it.
+  (section 5). The live-GI bake uses it. At most 4,194,240 points per call (65535 × 64); a failed read-back
+  returns zeros.
+- **WorkerThreadPool: an awaited low-priority task is promoted** (`core/object/worker_thread_pool.cpp`,
+  `_promote_awaited_low_priority`). Applies to every project, scheduling only. When a thread waits on a task (or a
+  group) that is still parked in the low-priority queue because every low-priority slot is busy, the task moves to the
+  front of the normal queue and a thread is woken for it. Stock only did this for a waiting worker whose own task was
+  low priority; the main thread just slept until an unrelated low-priority task finished (e.g. blocked on one
+  threaded load while others held the slots).
+- **Skeleton3D's skin upload is one call** (`scene/3d/skeleton_3d.cpp`). Applies to every project. The skin update
+  fills one float buffer and calls `RenderingServer.skeleton_set_transforms` once per skin instead of
+  `skeleton_bone_set_transform` per bone (one queued command instead of N with a render thread). Same floats, same
+  bind mapping, same dirty marking; an out-of-range bind falls back to the stock per-bone loop.
+- **Runtime differences that reach every game** (not opt-in, all harmless): the two exit fixes above;
+  `version.py`'s name as Vulkan's `pEngineName` and as the NVIDIA OpenGL profile-name fallback; the two items just
+  above. Editor theme defaults live in `editor/themes/concept_theme_defaults.h`.
+
+## 3b. Bot scaling APIs (added 2026-12-10, all opt-in)
+Built for games with many AI soldiers. A project that doesn't call them pays nothing measurable. Tests:
+`tests/concept/` (`bot_physics_test.gd` headless, `bot_render_test.gd` and `crowd_vat_test.gd` with `--offscreen`),
+run with `--path tests/concept --script res://<test>.gd`. Each prints PASS/FAIL and exits 0/1.
+
+- **`CharacterBody3D.move_and_slide_batch(bodies)`** (static): runs the move_and_slide solves of many bodies on
+  WorkerThreadPool, then applies the results on the calling thread in array order. Results match calling
+  `move_and_slide()` on each body (bodies see each other where they were before the batch, which is also what serial
+  calls see on Jolt, whose kinematic moves apply at the next step). Parallel only on Jolt, with ≥ 4 bodies, on the
+  main thread, without `physics/3d/run_on_separate_thread`, and while the space isn't stepping; otherwise serial.
+  `NOTIFICATION_TRANSFORM_CHANGED` comes once per body. Stock `move_and_slide()` is split into begin/solve/end with
+  `_motion_*` transform helpers; with no batch running they call the stock functions in the stock order.
+  Hooks: `PhysicsServer3D::begin_parallel_queries(RID)` and `PhysicsDirectSpaceState3D::begin_parallel_queries()`
+  (C++ only, default "no"), implemented by Jolt, forwarded by `PhysicsServer3DWrapMT` only without a physics thread.
+- **`CharacterBody3D.skip_unchanged_transform`** (default off, never saved to scenes): `move_and_slide` doesn't
+  re-set an unchanged transform, so the node's subtree isn't re-pushed (and Jolt doesn't wake the body).
+- **`PhysicsBody3D.test_move_batch(bodies, from_offsets, motions, safe_margin, recovery_as_collision)`** (static):
+  12 floats per probe (collided, safe fraction, travel, normal, position, depth).
+- **`PhysicsDirectSpaceState3D.intersect_rays(from, to, mask, ...)`:** one Dictionary of packed arrays (`hit`,
+  `position`, `normal`, `collider_id`, `shape`, `face_index`, `hit_count`), no Dictionary per ray; parallel on Jolt
+  from 64 rays. Other servers (and GDExtension ones) run it as a loop over `intersect_ray`.
+- **`Skeleton3D.set_bone_poses(positions, rotations, scales)`:** every bone's pose in one call (an empty array keeps
+  that channel), dirtied once, no per-bone signals.
+- **`RenderingServer.skeleton_set_transforms(skeleton, PackedFloat32Array)`:** 12 floats per bone, one queued command
+  (RD, GLES3, dummy).
+- **`GeometryInstance3D.shadow_max_distance` / `RenderingServer.instance_geometry_set_shadow_max_distance`:** the
+  instance casts no shadow (directional, omni, spot, area) beyond that distance from the rendering camera to its AABB
+  centre. 0 = stock. Never saved to scenes.
+- **`GeometryInstance3D.visibility_feedback`, `get_last_visible_frame()`, `is_visible_on_screen(frames)`** and
+  `RenderingServer.instance_set_visibility_feedback / instance_get_last_visible_frame / get_last_cull_frame`: the
+  last rasterizer frame the instance passed the camera's frustum and occlusion culling. Read on the main thread
+  without a sync (a mutex-guarded RID → atomic side table in `RendererSceneCull`, written by the culler with relaxed
+  stores); up to one frame behind with a render thread. Opted-in instances only (InstanceData flag bits 25/26).
+- **`VertexAnimationBaker`** (`scene/3d/vertex_animation_baker.*`): bakes a skinned mesh's poses (CPU, threaded per
+  pose) into position/normal/tangent textures and generates the shader, so far bots draw as one MultiMesh per
+  surface: one instanced draw, no Skeleton3D or compute skinning. INSTANCE_CUSTOM r/g = frames A/B, b = blend. Set
+  `ArrayMesh.custom_aabb` from the bake and clear `shadow_mesh`. Motion vectors don't include the per-vertex VAT
+  motion (fine for distant crowds).
+
+Measured by the tests (dev editor build, Ryzen 7800X3D, 65 bodies / 2000 rays / 100 skeletons × 20 bones):
+`move_and_slide_batch` 125 µs vs 352 µs serial (identical results over 240 frames); `intersect_rays` 0.29-0.44 ms vs
+3.0-3.5 ms; `test_move_batch` 83 vs 180 µs; `set_bone_poses` + update 0.33 vs 1.04 ms; `skeleton_set_transforms`
+0.016 vs 0.170 ms. ConceptTest doesn't use any of them yet (its bots are in `native/tungsten_native`).
 
 ## 4. Removed in the 2026-12-08 review (do not bring back without an A/B benchmark and a visual check)
 - **Changes to stock defaults:**
@@ -410,9 +478,14 @@ templates compile empty stubs. Each one is off unless its flag is given.
 | `--profile-gdscript-frames <file>` | Per frame: the 5 functions with the most self time, as CSV `frame,process_ms,script_ms,rank,self_ms,total_ms,calls,function`. Frames where no script ran are left out. `script_ms` sums the script functions' self time; rows for native calls (`Class.method`) are part of their caller's time and aren't added again. `process_ms` is only the `_process` step, so frames where scripts ran elsewhere (frame 1 holds all of start-up, scene loads, physics) can show `script_ms` above it. Shows a single slow frame that the totals hide. Can be used with or without `--profile-gdscript`. |
 | `--inspect <port>` | A read-only HTTP/JSON server on 127.0.0.1, polled on the main thread. Endpoints: `/perf`, `/tree?root=&depth=`, `/node?path=` (arrays over 64 elements are summarised), `/gpu` (turns on render-time measurement per viewport), `/errors` (the last 200, also kept without `--log-json`), `/screenshot?name=<file.png>` (saved in the inspect folder; `path=` is accepted only inside it), `/help`. Requests must carry `Host: 127.0.0.1:<port>` or `localhost:<port>` and no `Origin` header, so a web page can't reach it (DNS rebinding). Replies are sent without blocking the main thread. |
 | `--inspect-dir <dir>` | Folder for `/screenshot`. Default: `user://inspect`. |
-| `--inspect-write` | With `--inspect`: adds `/set?path=&prop=&value=`, `/call?path=&method=&args=[...]` and `/input?action=\|key=\|mouse_motion=dx,dy\|mouse_button=N[&pressed=0/1]`. Values are in Godot's text format (`5`, `true`, `Vector3(1, 2, 3)`, `"text"`); anything that doesn't parse is a string. Input goes through `Input.parse_input_event`, so it needs no focus. Without the flag these endpoints answer with an error. Same Host/Origin checks as the rest. |
+| `--inspect-write` | With `--inspect`: adds `/set?path=&prop=&value=`, `/call?path=&method=&args=[...]` and `/input?action=\|key=\|mouse_motion=dx,dy\|mouse_button=N[&pressed=0/1]`. Values are in Godot's text format (`5`, `true`, `Vector3(1, 2, 3)`, `"text"`); anything that doesn't parse is a string. Input goes through `Input.parse_input_event`, so it needs no focus. Without the flag these endpoints answer with an error. Same Host/Origin checks as the rest. **Token:** a random token is printed at start and written to `inspect_token.txt` in the inspect folder; the three write endpoints need it (`&token=` or an `X-Inspect-Token` header). Values that would build an Object or load a Resource (`Object(`, `Resource(`, `SubResource(`, `ExtResource(`) are refused, as are `prop=script` and the methods `free`, `queue_free`, `set_script`, `notification`, the call/rpc/emit/connect families. |
 | `/wait` (always on with `--inspect`) | `/wait?frames=N` answers after N more frames; `/wait?settled=1` answers once pipelines have settled (below); `timeout_frames` (default 3600). Lets a tool do "send input, wait 30 frames, screenshot". |
-| `--offscreen` | Real rendering with no visible window. See below. |
+| `--offscreen` | Real rendering with no visible window. See below. Native popup menus are turned off (PopupMenu uses Godot's own), and `OS.alert()` prints instead of opening a message box. |
+
+All of these flags exist only in editor and debug builds (`DEBUG_ENABLED`). A release template doesn't parse them, so
+they reach `OS.get_cmdline_args()` like any unknown argument, as in stock. `/gpu` turns render-time measurement on
+for each viewport and turns it off again after 5 s without a `/gpu` poll; `/gpu` and `/screenshot` (a synchronous GPU
+read-back) both cost frame time.
 
 **Pipeline settle signal.** With any of `--inspect`, `--offscreen`, `--log-json` or `--profile-gdscript[-frames]`, the engine
 counts compiled pipelines every frame (`RenderingServer.get_rendering_info(RENDERING_INFO_PIPELINE_COMPILATIONS_*)`,
@@ -424,7 +497,8 @@ the game runs as usual.
 
 **Pipeline stalls** (`servers/rendering/renderer_rd/concept_pipeline_stats.h`, timed in `PipelineHashMapRD::get_pipeline`).
 A stall is a draw that has to stop and wait for its pipeline (no ubershader fallback ready yet): the hitch a player
-sees. Every build counts them (two tick reads, only on the stalled path; nothing per frame). `/perf` has
+sees. Editor and debug builds count them (two clock reads, only on the stalled path; nothing per frame); release
+templates compile the counting out. The frame number comes from an atomic that `ConceptTools::iteration()` sets. `/perf` has
 `pipeline_stalls`, `pipeline_stall_ms`, `pipeline_worst_stall_ms` and `pipeline_stall_log` (`[[process frame, ms], ...]`,
 the first 2048 of the run); the settle line prints the same totals.
 

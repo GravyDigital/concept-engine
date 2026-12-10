@@ -108,6 +108,14 @@ public:
 
 	virtual void instance_set_ignore_culling(RID p_instance, bool p_enabled) = 0;
 
+	// Concept Engine: per-instance shadow distance and visibility feedback (doc: RenderingServer.xml).
+	// The getters are called straight from the main thread (not through the command queue), so an
+	// implementation must make them safe to call while the render thread culls.
+	virtual void instance_geometry_set_shadow_max_distance(RID p_instance, float p_distance) {}
+	virtual void instance_set_visibility_feedback(RID p_instance, bool p_enabled) {}
+	virtual int64_t instance_get_last_visible_frame(RID p_instance) const { return -1; }
+	virtual int64_t get_last_cull_frame() const { return -1; }
+
 	// don't use these in a game!
 	virtual Vector<ObjectID> instances_cull_aabb(const AABB &p_aabb, RID p_scenario = RID()) const = 0;
 	virtual Vector<ObjectID> instances_cull_ray(const Vector3 &p_from, const Vector3 &p_to, RID p_scenario = RID()) const = 0;

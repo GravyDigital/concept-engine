@@ -46,6 +46,9 @@
 
 #ifdef STREAMLINE_ENABLED
 #include "modules/streamline/streamline_manager.h"
+#ifdef RD_ENABLED
+#include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
+#endif
 #endif
 #ifdef FIDELITYFX_ENABLED
 #include "modules/fidelityfx/fidelityfx_manager.h"
@@ -174,6 +177,10 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 
 			RenderingServerEnums::ViewportMSAA msaa_3d = p_viewport->msaa_3d;
 
+			if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLAA) {
+				// DLAA is native resolution, also when it falls back to FSR 2.2 below.
+				scaling_3d_scale = 1.0;
+			}
 			if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLAA) {
 				bool dlss_ok = false;
 #ifdef STREAMLINE_ENABLED
@@ -186,14 +193,9 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 					WARN_PRINT_ONCE("NVIDIA DLSS/DLAA is not available (no supported GPU, no Streamline runtime, or a stereo viewport). Falling back to FSR 2.2 scaling.");
 					scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_FSR2;
 					scaling_type = RSE::scaling_3d_mode_type(scaling_3d_mode);
-				} else {
-					if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLAA) {
-						scaling_3d_scale = 1.0;
-					}
-					if (msaa_3d != RSE::VIEWPORT_MSAA_DISABLED) {
-						WARN_PRINT_ONCE("NVIDIA DLSS/DLAA does not support 3D MSAA. Disabling 3D MSAA internally for this viewport.");
-						msaa_3d = RSE::VIEWPORT_MSAA_DISABLED;
-					}
+				} else if (msaa_3d != RSE::VIEWPORT_MSAA_DISABLED) {
+					WARN_PRINT_ONCE("NVIDIA DLSS/DLAA does not support 3D MSAA. Disabling 3D MSAA internally for this viewport.");
+					msaa_3d = RSE::VIEWPORT_MSAA_DISABLED;
 				}
 			}
 
@@ -458,6 +460,25 @@ void RendererViewport::_draw_viewport(Viewport *p_viewport) {
 
 		_configure_3d_render_buffers(p_viewport);
 	}
+
+#if defined(STREAMLINE_ENABLED) && defined(RD_ENABLED)
+	// Concept Engine: DLSS frame generation makes frames for the main window's swapchain, so it rides on one DLSS view:
+	// the main window's root view if it has DLSS, otherwise the largest DLSS SubViewport (many games draw their 3D world
+	// in a SubViewport shown full-screen; a smaller one, such as a scope camera, must not take it). A view attached to
+	// another window never does. Set every frame: a viewport can be attached, detached or resized at any time.
+	if (p_viewport->render_buffers.is_valid()) {
+		RenderSceneBuffersRD *rb_rd = Object::cast_to<RenderSceneBuffersRD>(p_viewport->render_buffers.ptr());
+		if (rb_rd != nullptr) {
+			uint64_t priority = 0;
+			if (p_viewport->viewport_to_screen == DisplayServerEnums::MAIN_WINDOW_ID) {
+				priority = UINT64_MAX;
+			} else if (p_viewport->viewport_to_screen == DisplayServerEnums::INVALID_WINDOW_ID) {
+				priority = MAX(uint64_t(1), uint64_t(p_viewport->size.x) * uint64_t(p_viewport->size.y));
+			}
+			rb_rd->set_frame_generation_priority(priority);
+		}
+	}
+#endif
 
 	Color bgcolor = p_viewport->transparent_bg ? Color(0, 0, 0, 0) : RSG::texture_storage->get_default_clear_color();
 

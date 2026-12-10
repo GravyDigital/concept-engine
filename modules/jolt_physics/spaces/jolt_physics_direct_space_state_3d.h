@@ -78,6 +78,8 @@ public:
 	virtual bool rest_info(const PS3DT::ShapeParameters &p_parameters, PS3DT::ShapeRestInfo *r_info) override;
 	virtual Vector3 get_closest_point_to_object_volume(RID p_object, Vector3 p_point) const override;
 
+	virtual bool begin_parallel_queries() override; // Concept Engine
+
 	bool body_test_motion(const JoltBody3D &p_body, const PS3DT::MotionParameters &p_parameters, PS3DT::MotionResult *r_result) const;
 
 	JoltSpace3D &get_space() const { return *space; }

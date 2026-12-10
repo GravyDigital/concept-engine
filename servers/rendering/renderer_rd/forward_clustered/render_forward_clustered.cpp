@@ -45,6 +45,7 @@
 #include "modules/modules_enabled.gen.h"
 
 #if defined(STREAMLINE_ENABLED) || defined(FIDELITYFX_ENABLED)
+#include "servers/rendering/renderer_rd/upscaler_common.h"
 #ifdef STREAMLINE_ENABLED
 #include "modules/streamline/streamline_manager.h"
 #endif
@@ -54,32 +55,17 @@
 
 namespace {
 
-// Vulkan usage flags of an RD texture, matching RenderingDeviceDriverVulkan::texture_create().
-uint32_t _rd_texture_vk_usage(RID p_texture) {
-	const uint64_t bits = RD::get_singleton()->texture_get_format(p_texture).usage_bits;
-	uint32_t usage = 0;
-	if (bits & RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT) {
-		usage |= 0x01; // TRANSFER_SRC
-	}
-	if (bits & (RD::TEXTURE_USAGE_CAN_COPY_TO_BIT | RD::TEXTURE_USAGE_CAN_UPDATE_BIT)) {
-		usage |= 0x02; // TRANSFER_DST
-	}
-	if (bits & RD::TEXTURE_USAGE_SAMPLING_BIT) {
-		usage |= 0x04;
-	}
-	if (bits & RD::TEXTURE_USAGE_STORAGE_BIT) {
-		usage |= 0x08;
-	}
-	if (bits & RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT) {
-		usage |= 0x10;
-	}
-	if (bits & (RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_DEPTH_RESOLVE_ATTACHMENT_BIT)) {
-		usage |= 0x20;
-	}
-	if (bits & RD::TEXTURE_USAGE_INPUT_ATTACHMENT_BIT) {
-		usage |= 0x80;
-	}
-	return usage;
+// What an upscaler SDK needs to know about one of our textures: the Vulkan image, view and format, and the usage
+// flags the driver created it with (asked of the driver, so this can't drift from its mapping).
+void _fill_upscaler_image(UpscalerVulkanImage &r_dst, RID p_texture, const Size2i &p_size, uint32_t p_vk_layout) {
+	RD *rd = RD::get_singleton();
+	r_dst.vk_image = reinterpret_cast<void *>(rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE, p_texture, 0));
+	r_dst.vk_image_view = reinterpret_cast<void *>(rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE_VIEW, p_texture, 0));
+	r_dst.vk_format = uint32_t(rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE_DATA_FORMAT, p_texture, 0));
+	r_dst.vk_layout = p_vk_layout;
+	r_dst.vk_usage = uint32_t(rd->get_device_driver()->texture_usage_to_native(rd->texture_get_format(p_texture).usage_bits));
+	r_dst.width = uint32_t(p_size.x);
+	r_dst.height = uint32_t(p_size.y);
 }
 
 // The engine never tells an upscaler about camera cuts, so detect them: a jump of more than 5 m or a turn
@@ -118,17 +104,6 @@ void _dlss_driver_callback(RenderingDeviceDriver *p_driver, RDD::CommandBufferID
 	}
 	memdelete(params);
 }
-
-void _fill_sl_image(StreamlineManager::VulkanImageResource &r_dst, RID p_texture, const Size2i &p_size, uint32_t p_layout) {
-	RD *rd = RD::get_singleton();
-	r_dst.vk_image = reinterpret_cast<void *>(rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE, p_texture, 0));
-	r_dst.vk_image_view = reinterpret_cast<void *>(rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE_VIEW, p_texture, 0));
-	r_dst.vk_format = uint32_t(rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE_DATA_FORMAT, p_texture, 0));
-	r_dst.vk_layout = p_layout;
-	r_dst.vk_usage = _rd_texture_vk_usage(p_texture);
-	r_dst.width = uint32_t(p_size.x);
-	r_dst.height = uint32_t(p_size.y);
-}
 #endif
 
 #ifdef FIDELITYFX_ENABLED
@@ -140,15 +115,6 @@ void _fsr3_driver_callback(RenderingDeviceDriver *p_driver, RDD::CommandBufferID
 		ffx->evaluate_fsr3(*params);
 	}
 	memdelete(params);
-}
-
-void _fill_ffx_image(FidelityFXManager::VulkanImageResource &r_dst, RID p_texture, const Size2i &p_size) {
-	RD *rd = RD::get_singleton();
-	r_dst.vk_image = reinterpret_cast<void *>(rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE, p_texture, 0));
-	r_dst.vk_format = uint32_t(rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE_DATA_FORMAT, p_texture, 0));
-	r_dst.vk_usage = _rd_texture_vk_usage(p_texture);
-	r_dst.width = uint32_t(p_size.x);
-	r_dst.height = uint32_t(p_size.y);
 }
 #endif
 
@@ -2745,7 +2711,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			const Size2i target_size = rb->get_target_size();
 			// Godot's TAA jitter is in NDC; the SDKs want pixels (same as the stock FSR 2.2 path).
 			const Vector2 jitter = scene_data->taa_jitter * Vector2(internal_size) * 0.5f;
-			const bool reset = _upscaler_camera_cut(scene_data);
+			// A camera cut, or new sizes since the last frame (the SDK state is kept across reconfigures).
+			const bool reset = rb->take_upscaler_reset() || _upscaler_camera_cut(scene_data);
 			const uint32_t viewport_id = rb->get_upscaler_viewport_id();
 
 			// Single-view only (stereo viewports are switched to FSR 2.2 in RendererViewport).
@@ -2776,6 +2743,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 					StreamlineManager::DLSSDispatchParams *params = memnew(StreamlineManager::DLSSDispatchParams);
 					params->viewport_id = viewport_id;
 					params->is_dlaa = rb->get_scaling_3d_mode() == RSE::VIEWPORT_SCALING_3D_MODE_DLAA;
+					params->frame_generation_priority = rb->get_frame_generation_priority();
 					params->reset = reset;
 					params->orthographic = scene_data->cam_orthogonal;
 					params->z_near = scene_data->z_near;
@@ -2790,10 +2758,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 					params->cam_projection = scene_data->cam_projection;
 					params->prev_cam_projection = scene_data->prev_cam_projection;
 					params->frame_token = StreamlineManager::get_singleton()->get_render_frame_token();
-					_fill_sl_image(params->color_in, color_in, internal_size, 5);
-					_fill_sl_image(params->color_out, color_out, target_size, 1);
-					_fill_sl_image(params->depth, depth, internal_size, 5);
-					_fill_sl_image(params->motion_vectors, velocity, internal_size, 5);
+					_fill_upscaler_image(params->color_in, color_in, internal_size, 5);
+					_fill_upscaler_image(params->color_out, color_out, target_size, 1);
+					_fill_upscaler_image(params->depth, depth, internal_size, 5);
+					_fill_upscaler_image(params->motion_vectors, velocity, internal_size, 5);
 					if (rd->driver_callback_add(_dlss_driver_callback, params, resources) != OK) {
 						memdelete(params);
 					}
@@ -2818,10 +2786,11 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 					params->jitter_pixels = jitter;
 					params->render_size = internal_size;
 					params->output_size = target_size;
-					_fill_ffx_image(params->color_in, color_in, internal_size);
-					_fill_ffx_image(params->color_out, color_out, target_size);
-					_fill_ffx_image(params->depth, depth, internal_size);
-					_fill_ffx_image(params->motion_vectors, velocity, internal_size);
+					// FidelityFX takes resource states instead of layouts (set in evaluate_fsr3()); the layouts are the same.
+					_fill_upscaler_image(params->color_in, color_in, internal_size, 5);
+					_fill_upscaler_image(params->color_out, color_out, target_size, 1);
+					_fill_upscaler_image(params->depth, depth, internal_size, 5);
+					_fill_upscaler_image(params->motion_vectors, velocity, internal_size, 5);
 					if (rd->driver_callback_add(_fsr3_driver_callback, params, resources) != OK) {
 						memdelete(params);
 					}

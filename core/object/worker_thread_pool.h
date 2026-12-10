@@ -182,6 +182,7 @@ private:
 	void _notify_threads(const ThreadData *p_current_thread_data, uint32_t p_process_count, uint32_t p_promote_count);
 
 	bool _try_promote_low_priority_task();
+	uint32_t _promote_awaited_low_priority(const Task *p_task, const Group *p_group); // Concept Engine.
 
 	static WorkerThreadPool *singleton;
 

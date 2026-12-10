@@ -31,11 +31,18 @@
 #include "physics_body_3d.h"
 
 #include "core/object/class_db.h"
+#include "core/object/worker_thread_pool.h" // Concept Engine: test_move_batch().
+#include "core/os/thread.h" // Concept Engine: test_move_batch().
+#include "core/templates/local_vector.h" // Concept Engine: test_move_batch().
+#include "core/variant/typed_array.h" // Concept Engine: test_move_batch().
 #include "scene/main/scene_tree.h"
+#include "scene/resources/3d/world_3d.h" // Concept Engine: _begin_parallel_motion_queries().
 
 void PhysicsBody3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("move_and_collide", "motion", "test_only", "safe_margin", "recovery_as_collision", "max_collisions"), &PhysicsBody3D::_move, DEFVAL(false), DEFVAL(0.001), DEFVAL(false), DEFVAL(1));
 	ClassDB::bind_method(D_METHOD("test_move", "from", "motion", "collision", "safe_margin", "recovery_as_collision", "max_collisions"), &PhysicsBody3D::test_move, DEFVAL(Variant()), DEFVAL(0.001), DEFVAL(false), DEFVAL(1));
+	// Concept Engine
+	ClassDB::bind_static_method("PhysicsBody3D", D_METHOD("test_move_batch", "bodies", "from_offsets", "motions", "safe_margin", "recovery_as_collision"), &PhysicsBody3D::test_move_batch, DEFVAL(0.001), DEFVAL(false));
 	ClassDB::bind_method(D_METHOD("get_gravity"), &PhysicsBody3D::get_gravity);
 
 	ClassDB::bind_method(D_METHOD("set_axis_lock", "axis", "lock"), &PhysicsBody3D::set_axis_lock);
@@ -112,6 +119,21 @@ Ref<KinematicCollision3D> PhysicsBody3D::_move(const Vector3 &p_motion, bool p_t
 bool PhysicsBody3D::move_and_collide(const PS3DT::MotionParameters &p_parameters, PS3DT::MotionResult &r_result, bool p_test_only, bool p_cancel_sliding) {
 	bool colliding = PhysicsServer3D::get_singleton()->body_test_motion(get_rid(), p_parameters, &r_result);
 
+	// Concept Engine: moved into _adjust_motion_result() unchanged, so CharacterBody3D's batched motion shares it.
+	_adjust_motion_result(p_parameters, r_result, colliding, p_cancel_sliding);
+
+	if (!p_test_only) {
+		Transform3D gt = p_parameters.from;
+		gt.origin += r_result.travel;
+		set_global_transform(gt);
+	}
+
+	return colliding;
+}
+
+void PhysicsBody3D::_adjust_motion_result(const PS3DT::MotionParameters &p_parameters, PS3DT::MotionResult &r_result, bool p_colliding, bool p_cancel_sliding) const {
+	const bool colliding = p_colliding;
+
 	// Restore direction of motion to be along original motion,
 	// in order to avoid sliding due to recovery,
 	// but only if collision depth is low enough to avoid tunneling.
@@ -155,14 +177,6 @@ bool PhysicsBody3D::move_and_collide(const PS3DT::MotionParameters &p_parameters
 			r_result.travel[i] = 0;
 		}
 	}
-
-	if (!p_test_only) {
-		Transform3D gt = p_parameters.from;
-		gt.origin += r_result.travel;
-		set_global_transform(gt);
-	}
-
-	return colliding;
 }
 
 bool PhysicsBody3D::test_move(const Transform3D &p_from, const Vector3 &p_motion, const Ref<KinematicCollision3D> &r_collision, real_t p_margin, bool p_recovery_as_collision, int p_max_collisions) {
@@ -181,6 +195,145 @@ bool PhysicsBody3D::test_move(const Transform3D &p_from, const Vector3 &p_motion
 	parameters.max_collisions = p_max_collisions;
 
 	return PhysicsServer3D::get_singleton()->body_test_motion(get_rid(), parameters, r);
+}
+
+// Concept Engine: batched, optionally parallel body_test_motion().
+
+PhysicsServer3D *PhysicsBody3D::_begin_parallel_motion_queries(PhysicsBody3D *const *p_bodies, int p_count) {
+	if (p_count < MOTION_BATCH_PARALLEL_MIN || !Thread::is_main_thread()) {
+		return nullptr;
+	}
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	if (pool == nullptr || pool->get_thread_count() <= 1) {
+		return nullptr;
+	}
+
+	PhysicsServer3D *server = nullptr;
+	// Bots normally share one world, so this stays tiny; each space is prepared once.
+	LocalVector<RID> spaces;
+	for (int i = 0; i < p_count; i++) {
+		const PhysicsBody3D *body = p_bodies[i];
+		if (body == nullptr || !body->is_inside_tree()) {
+			return nullptr;
+		}
+		const Ref<World3D> world = body->get_world_3d();
+		if (world.is_null()) {
+			return nullptr;
+		}
+		const RID space = world->get_space();
+		if (spaces.has(space)) {
+			continue;
+		}
+		spaces.push_back(space);
+
+		PhysicsServer3D *space_server = PhysicsServer3D::get_singleton()->begin_parallel_queries(space);
+		if (space_server == nullptr || (server != nullptr && space_server != server)) {
+			return nullptr;
+		}
+		server = space_server;
+	}
+	return server;
+}
+
+struct TestMoveBatch {
+	PhysicsServer3D *server = nullptr;
+	const RID *rids = nullptr;
+	const PS3DT::MotionParameters *parameters = nullptr;
+	PS3DT::MotionResult *results = nullptr;
+	uint8_t *collided = nullptr;
+};
+
+static void _test_move_batch_task(void *p_userdata, uint32_t p_index) {
+	const TestMoveBatch *batch = static_cast<const TestMoveBatch *>(p_userdata);
+	batch->collided[p_index] = batch->server->body_test_motion(batch->rids[p_index], batch->parameters[p_index], &batch->results[p_index]) ? 1 : 0;
+}
+
+PackedFloat32Array PhysicsBody3D::test_move_batch(const TypedArray<PhysicsBody3D> &p_bodies, const PackedVector3Array &p_from_offsets, const PackedVector3Array &p_motions, real_t p_margin, bool p_recovery_as_collision) {
+	const int count = p_bodies.size();
+	ERR_FAIL_COND_V_MSG(p_motions.size() != count, PackedFloat32Array(), "test_move_batch: 'motions' must have one entry per body.");
+	ERR_FAIL_COND_V_MSG(!p_from_offsets.is_empty() && p_from_offsets.size() != count, PackedFloat32Array(), "test_move_batch: 'from_offsets' must be empty or have one entry per body.");
+
+	PackedFloat32Array out;
+	out.resize(count * TEST_MOVE_BATCH_STRIDE);
+	if (count == 0) {
+		return out;
+	}
+	float *w = out.ptrw();
+	memset(w, 0, sizeof(float) * count * TEST_MOVE_BATCH_STRIDE);
+
+	// Gather everything the queries need on this thread: node state is never read from the workers.
+	LocalVector<PhysicsBody3D *> bodies;
+	LocalVector<RID> rids;
+	LocalVector<PS3DT::MotionParameters> parameters;
+	LocalVector<PS3DT::MotionResult> results;
+	LocalVector<uint8_t> collided;
+	bodies.resize(count);
+	rids.resize(count);
+	parameters.resize(count);
+	results.resize(count);
+	collided.resize(count);
+	bool all_valid = true;
+	for (int i = 0; i < count; i++) {
+		PhysicsBody3D *body = Object::cast_to<PhysicsBody3D>(p_bodies[i]);
+		bodies[i] = body;
+		collided[i] = 0;
+		if (body == nullptr || !body->is_inside_tree()) {
+			ERR_PRINT(vformat("test_move_batch: body %d is null or not inside the tree; its result is left empty.", i));
+			all_valid = false;
+			continue;
+		}
+		Transform3D from = body->get_global_transform();
+		if (!p_from_offsets.is_empty()) {
+			from.origin += p_from_offsets[i];
+		}
+		rids[i] = body->get_rid();
+		parameters[i] = PS3DT::MotionParameters(from, p_motions[i], p_margin);
+		parameters[i].recovery_as_collision = p_recovery_as_collision;
+	}
+
+	PhysicsServer3D *server = all_valid ? _begin_parallel_motion_queries(bodies.ptr(), count) : nullptr;
+	if (server != nullptr) {
+		TestMoveBatch batch;
+		batch.server = server;
+		batch.rids = rids.ptr();
+		batch.parameters = parameters.ptr();
+		batch.results = results.ptr();
+		batch.collided = collided.ptr();
+		WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+		const WorkerThreadPool::GroupID group = pool->add_native_group_task(&_test_move_batch_task, &batch, count, -1, true);
+		pool->wait_for_group_task_completion(group);
+	} else {
+		PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+		for (int i = 0; i < count; i++) {
+			if (bodies[i] != nullptr && bodies[i]->is_inside_tree()) {
+				collided[i] = ps->body_test_motion(rids[i], parameters[i], &results[i]) ? 1 : 0;
+			}
+		}
+	}
+
+	for (int i = 0; i < count; i++) {
+		if (bodies[i] == nullptr || !bodies[i]->is_inside_tree()) {
+			continue;
+		}
+		const PS3DT::MotionResult &r = results[i];
+		float *o = w + i * TEST_MOVE_BATCH_STRIDE;
+		o[0] = collided[i] ? 1.0f : 0.0f;
+		o[1] = float(r.collision_safe_fraction);
+		o[2] = float(r.travel.x);
+		o[3] = float(r.travel.y);
+		o[4] = float(r.travel.z);
+		if (collided[i] && r.collision_count > 0) {
+			const PS3DT::MotionCollision &c = r.collisions[0];
+			o[5] = float(c.normal.x);
+			o[6] = float(c.normal.y);
+			o[7] = float(c.normal.z);
+			o[8] = float(c.position.x);
+			o[9] = float(c.position.y);
+			o[10] = float(c.position.z);
+			o[11] = float(c.depth);
+		}
+	}
+	return out;
 }
 
 Vector3 PhysicsBody3D::get_gravity() const {

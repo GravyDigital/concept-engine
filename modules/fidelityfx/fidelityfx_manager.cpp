@@ -1,18 +1,13 @@
 #include "fidelityfx_manager.h"
 
 #include "core/config/engine.h"
-#include "core/io/file_access.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "core/string/print_string.h"
 #include "servers/rendering/rendering_device.h"
 
 #ifdef WINDOWS_ENABLED
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-
-#include <softpub.h>
-#include <wintrust.h>
+#include "platform/windows/vendor_dll_windows.h"
 #endif
 
 #include <vulkan/vulkan.h>
@@ -53,38 +48,20 @@ void FidelityFXManager::_bind_methods() {
 }
 
 String FidelityFXManager::get_sdk_version() const {
+	// The provider the loader picked (it can be newer than the headers, e.g. an FSR 4 driver provider); before
+	// the SDK is bound, or when it didn't name one, the version of the headers this build was made with.
+	if (vulkan_bound.load() && !provider_version.is_empty()) {
+		return provider_version.begins_with("FSR") ? provider_version : "FSR " + provider_version;
+	}
 	return vformat("FSR %d.%d.%d", FFX_UPSCALER_VERSION_MAJOR, FFX_UPSCALER_VERSION_MINOR, FFX_UPSCALER_VERSION_PATCH);
 }
 
 #ifdef WINDOWS_ENABLED
-// Authenticode check (signature valid and trusted by Windows). wintrust.dll is loaded from System32 only.
-static bool _is_validly_signed(const wchar_t *p_path) {
-	HMODULE wintrust = LoadLibraryExW(L"wintrust.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-	if (wintrust == nullptr) {
-		return false;
-	}
-	typedef LONG(WINAPI * PfnWinVerifyTrust)(HWND, GUID *, LPVOID);
-	PfnWinVerifyTrust verify = (PfnWinVerifyTrust)(void *)GetProcAddress(wintrust, "WinVerifyTrust");
-	bool valid = false;
-	if (verify != nullptr) {
-		WINTRUST_FILE_INFO file_info = {};
-		file_info.cbStruct = sizeof(WINTRUST_FILE_INFO);
-		file_info.pcwszFilePath = p_path;
-		GUID policy = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-		WINTRUST_DATA data = {};
-		data.cbStruct = sizeof(WINTRUST_DATA);
-		data.dwUIChoice = WTD_UI_NONE;
-		data.fdwRevocationChecks = WTD_REVOKE_NONE;
-		data.dwUnionChoice = WTD_CHOICE_FILE;
-		data.dwStateAction = WTD_STATEACTION_VERIFY;
-		data.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
-		data.pFile = &file_info;
-		valid = verify(nullptr, &policy, &data) == ERROR_SUCCESS;
-		data.dwStateAction = WTD_STATEACTION_CLOSE;
-		verify(nullptr, &policy, &data);
-	}
-	FreeLibrary(wintrust);
-	return valid;
+// AMD's runtime DLLs: a valid Authenticode signature is not enough, it must be AMD's. Their certificate's subject
+// is "Advanced Micro Devices" (checked on the 4.x DLLs in bin/); the ", Inc." form is accepted for other releases.
+static bool _is_signed_by_amd(const wchar_t *p_path, HANDLE p_file) {
+	static const wchar_t *const amd_subjects[] = { L"Advanced Micro Devices", L"Advanced Micro Devices, Inc." };
+	return VendorDLL::is_authenticode_signed_by(p_path, p_file, amd_subjects, 2);
 }
 #endif
 
@@ -93,27 +70,30 @@ bool FidelityFXManager::_load_loader_dll() {
 		return true;
 	}
 #ifdef WINDOWS_ENABLED
-	// Only the signed copy next to the executable is used (never the current directory or PATH).
-	const String exe_dir = OS::get_singleton()->get_executable_path().get_base_dir();
-	if (exe_dir.is_empty()) {
+	VendorDLL::Status status;
+	// The upscaler provider is loaded by the loader itself. Load our checked copy first: the loader's own
+	// LoadLibrary then finds this module already in memory instead of opening the file again.
+	HMODULE provider = VendorDLL::load_next_to_executable("amd_fidelityfx_upscaler_vk.dll", _is_signed_by_amd, status);
+	if (status == VendorDLL::STATUS_UNTRUSTED) {
+		WARN_PRINT("FidelityFX: amd_fidelityfx_upscaler_vk.dll is not signed by AMD; FSR 3.1/4 is off (FSR 2.2 is used instead).");
 		return false;
 	}
-	const String dll_path = exe_dir.path_join("amd_fidelityfx_loader_vk.dll").replace_char('/', '\\');
-	if (!FileAccess::exists(dll_path)) {
-		print_verbose("FidelityFX: amd_fidelityfx_loader_vk.dll not found next to the executable; FSR 3.1/4 is off (FSR 2.2 is used instead).");
-		return false;
-	}
-	const Char16String wpath = dll_path.utf16();
-	if (!_is_validly_signed((const wchar_t *)wpath.get_data())) {
-		WARN_PRINT("FidelityFX: amd_fidelityfx_loader_vk.dll is not validly signed; FSR 3.1/4 is off (FSR 2.2 is used instead).");
-		return false;
-	}
-	HMODULE mod = LoadLibraryExW((LPCWSTR)wpath.get_data(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+	HMODULE mod = VendorDLL::load_next_to_executable("amd_fidelityfx_loader_vk.dll", _is_signed_by_amd, status);
 	if (mod == nullptr) {
-		print_verbose("FidelityFX: amd_fidelityfx_loader_vk.dll could not be loaded; FSR 3.1/4 is off.");
+		if (status == VendorDLL::STATUS_NOT_FOUND) {
+			print_verbose("FidelityFX: amd_fidelityfx_loader_vk.dll not found next to the executable; FSR 3.1/4 is off (FSR 2.2 is used instead).");
+		} else if (status == VendorDLL::STATUS_UNTRUSTED) {
+			WARN_PRINT("FidelityFX: amd_fidelityfx_loader_vk.dll is not signed by AMD; FSR 3.1/4 is off (FSR 2.2 is used instead).");
+		} else {
+			print_verbose("FidelityFX: amd_fidelityfx_loader_vk.dll could not be loaded; FSR 3.1/4 is off.");
+		}
+		if (provider != nullptr) {
+			FreeLibrary(provider);
+		}
 		return false;
 	}
 	loader_module = (void *)mod;
+	provider_module = (void *)provider;
 
 	fn_ffxCreateContext = (void *)GetProcAddress(mod, "ffxCreateContext");
 	fn_ffxDestroyContext = (void *)GetProcAddress(mod, "ffxDestroyContext");
@@ -139,8 +119,12 @@ void FidelityFXManager::_unload_loader_dll() {
 	if (loader_module != nullptr) {
 		FreeLibrary(static_cast<HMODULE>(loader_module));
 	}
+	if (provider_module != nullptr) {
+		FreeLibrary(static_cast<HMODULE>(provider_module));
+	}
 #endif
 	loader_module = nullptr;
+	provider_module = nullptr;
 }
 
 bool FidelityFXManager::register_device(void *p_vk_physical_device, void *p_vk_device, void *p_vk_get_device_proc_addr) {
@@ -191,6 +175,18 @@ bool FidelityFXManager::_ensure_bound() {
 	qv.outputCount = &count;
 	const bool supported = reinterpret_cast<PfnFfxQuery>(fn_ffxQuery)(nullptr, &qv.header) == FFX_API_RETURN_OK && count > 0 &&
 			fn_vkCmdPipelineBarrier != nullptr && fn_vkCmdBlitImage != nullptr;
+	if (supported) {
+		// The providers list their newest version first, which is what ffxCreateContext picks without a version override.
+		const char *names[8] = {};
+		uint64_t ids[8] = {};
+		uint64_t capacity = 8;
+		qv.outputCount = &capacity;
+		qv.versionIds = ids;
+		qv.versionNames = names;
+		if (reinterpret_cast<PfnFfxQuery>(fn_ffxQuery)(nullptr, &qv.header) == FFX_API_RETURN_OK && capacity > 0 && names[0] != nullptr) {
+			provider_version = String::utf8(names[0]);
+		}
+	}
 
 	if (!supported) {
 		print_verbose("FidelityFX: FSR 3.1/4 is not supported on this GPU; FSR 2.2 is used instead.");

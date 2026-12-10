@@ -306,6 +306,9 @@ public:
 	virtual void skeleton_bone_set_transform_2d(RID p_skeleton, int p_bone, const Transform2D &p_transform) = 0;
 	virtual Transform2D skeleton_bone_get_transform_2d(RID p_skeleton, int p_bone) const = 0;
 	virtual void skeleton_set_base_transform_2d(RID p_skeleton, const Transform2D &p_base_transform) = 0;
+	// Concept Engine: every bone of a 3D skeleton in one call (12 floats a bone, rows of the basis with
+	// the origin as the 4th column, the storage's own layout), so a threaded renderer queues one command.
+	virtual void skeleton_set_transforms(RID p_skeleton, const Vector<float> &p_transforms) = 0;
 
 	/* LIGHT API */
 
@@ -760,6 +763,13 @@ public:
 	virtual void instance_set_visibility_parent(RID p_instance, RID p_parent_instance) = 0;
 
 	virtual void instance_set_ignore_culling(RID p_instance, bool p_enabled) = 0;
+
+	// Concept Engine: opt-in per-instance shadow distance and visibility feedback (doc: RenderingServer.xml).
+	// The two getters don't sync the render thread: they read values the culler publishes atomically.
+	virtual void instance_geometry_set_shadow_max_distance(RID p_instance, float p_distance) = 0;
+	virtual void instance_set_visibility_feedback(RID p_instance, bool p_enabled) = 0;
+	virtual int64_t instance_get_last_visible_frame(RID p_instance) const = 0;
+	virtual int64_t get_last_cull_frame() const = 0;
 
 	// Don't use these in a game!
 	virtual Vector<ObjectID> instances_cull_aabb(const AABB &p_aabb, RID p_scenario = RID()) const = 0;

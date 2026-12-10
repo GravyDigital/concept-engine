@@ -47,6 +47,18 @@ protected:
 
 	Ref<KinematicCollision3D> _move(const Vector3 &p_motion, bool p_test_only = false, real_t p_margin = 0.001, bool p_recovery_as_collision = false, int p_max_collisions = 1);
 
+	// Concept Engine: the part of move_and_collide() after the server query (slide cancelling, axis locks),
+	// shared with CharacterBody3D's deferred-transform motion so both give identical results.
+	void _adjust_motion_result(const PS3DT::MotionParameters &p_parameters, PS3DT::MotionResult &r_result, bool p_colliding, bool p_cancel_sliding) const;
+
+	// Concept Engine: on the main thread, decide whether body_test_motion() for these bodies can run on
+	// WorkerThreadPool. Returns the server to query from the workers, or nullptr to stay serial (small batch,
+	// not the main thread, a single worker thread, a body outside the tree, or a backend that says no).
+	static PhysicsServer3D *_begin_parallel_motion_queries(PhysicsBody3D *const *p_bodies, int p_count);
+
+	// Concept Engine: batches smaller than this run serially; a WorkerThreadPool dispatch costs 35-50 us.
+	static constexpr int MOTION_BATCH_PARALLEL_MIN = 4;
+
 public:
 	static constexpr AncestralClass static_ancestral_class = AncestralClass::PHYSICS_BODY_3D;
 
@@ -54,6 +66,9 @@ public:
 
 	bool move_and_collide(const PS3DT::MotionParameters &p_parameters, PS3DT::MotionResult &r_result, bool p_test_only = false, bool p_cancel_sliding = true);
 	bool test_move(const Transform3D &p_from, const Vector3 &p_motion, const Ref<KinematicCollision3D> &r_collision = Ref<KinematicCollision3D>(), real_t p_margin = 0.001, bool p_recovery_as_collision = false, int p_max_collisions = 1);
+	// Concept Engine: many test_move() probes in one call (doc: PhysicsBody3D.xml).
+	static PackedFloat32Array test_move_batch(const TypedArray<PhysicsBody3D> &p_bodies, const PackedVector3Array &p_from_offsets, const PackedVector3Array &p_motions, real_t p_margin = 0.001, bool p_recovery_as_collision = false);
+	static constexpr int TEST_MOVE_BATCH_STRIDE = 12;
 	Vector3 get_gravity() const;
 
 	void set_axis_lock(PS3DE::BodyAxis p_axis, bool p_lock);

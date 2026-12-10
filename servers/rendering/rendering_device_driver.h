@@ -462,6 +462,9 @@ public:
 	virtual void shutdown_external_sdks() {}
 	// True when a vendor SDK is loaded on this device (so shutdown_external_sdks() has work to do).
 	virtual bool has_external_sdks() const { return false; }
+	// Concept Engine: the native image usage flags (VkImageUsageFlags on Vulkan) this driver gives a texture created with
+	// these RD usage bits, so vendor upscaler SDKs can describe the engine's images. 0 when the driver has none.
+	virtual uint64_t texture_usage_to_native(uint32_t p_usage_bits) const { return 0; }
 	virtual bool command_buffer_begin(CommandBufferID p_cmd_buffer) = 0;
 	virtual bool command_buffer_begin_secondary(CommandBufferID p_cmd_buffer, RenderPassID p_render_pass, uint32_t p_subpass, FramebufferID p_framebuffer) = 0;
 	virtual void command_buffer_end(CommandBufferID p_cmd_buffer) = 0;

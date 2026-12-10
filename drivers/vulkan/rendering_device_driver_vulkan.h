@@ -181,6 +181,9 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	bool upscaler_sdks_bound = false;
 	// The loader's swapchain functions, put back when Streamline shuts down (its proxies go with its DLL).
 	bool swapchain_functions_hooked = false;
+	// The main window's surface: the only swapchain DLSS frame generation runs on, so the only one whose re-creation
+	// loads, unloads or stops it. 0 until Streamline hooks the swapchain functions.
+	RenderingContextDriver::SurfaceID streamline_main_surface = 0;
 	// Extra queues made for Streamline's frame generation: family and first index of its own queues.
 	bool sl_extra_queues_created = false;
 	uint32_t sl_graphics_queue_family = UINT32_MAX;
@@ -230,10 +233,12 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	Error _add_queue_create_info(LocalVector<VkDeviceQueueCreateInfo> &r_queue_create_info);
 	Error _initialize_device(const LocalVector<VkDeviceQueueCreateInfo> &p_queue_create_info);
 	void _initialize_upscaler_sdks();
+	bool _is_streamline_main_surface(RenderingContextDriver::SurfaceID p_surface) const;
 
 public:
 	virtual bool has_external_sdks() const override final;
 	virtual void shutdown_external_sdks() override final;
+	virtual uint64_t texture_usage_to_native(uint32_t p_usage_bits) const override final;
 
 private:
 	Error _initialize_allocator();

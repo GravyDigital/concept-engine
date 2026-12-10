@@ -275,6 +275,16 @@ public:
 		return physics_server_3d->body_test_motion(p_body, p_parameters, r_result);
 	}
 
+	// Concept Engine: the wrapper's body_test_motion() refuses worker threads, so hand out the wrapped server
+	// itself, but only when there is no physics thread (its commands then run on the main thread, which is
+	// blocked while the batch runs). With a physics thread, return nullptr so callers stay serial.
+	PhysicsServer3D *begin_parallel_queries(RID p_space) override {
+		if (create_thread || !Thread::is_main_thread()) {
+			return nullptr;
+		}
+		return physics_server_3d->begin_parallel_queries(p_space);
+	}
+
 	// this function only works on physics process, errors and returns null otherwise
 	PhysicsDirectBodyState3D *body_get_direct_state(RID p_body) override {
 		ERR_FAIL_COND_V(!Thread::is_main_thread(), nullptr);

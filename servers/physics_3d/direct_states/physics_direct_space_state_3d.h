@@ -60,6 +60,9 @@ private:
 	bool _collide_shape_into(RequiredParam<PhysicsShapeQueryParameters3D> p_shape_query, RequiredParam<PhysicsCollideShapeResult3D> p_result);
 	bool _get_rest_info_into(RequiredParam<PhysicsShapeQueryParameters3D> p_shape_query, RequiredParam<PhysicsGetRestInfoResult3D> p_result);
 
+	// Concept Engine: intersect_rays() (doc: PhysicsDirectSpaceState3D.xml).
+	Dictionary _intersect_rays(const PackedVector3Array &p_from, const PackedVector3Array &p_to, uint32_t p_collision_mask, bool p_collide_with_bodies, bool p_collide_with_areas, bool p_hit_from_inside, bool p_hit_back_faces, const TypedArray<RID> &p_exclude);
+
 protected:
 	static void _bind_methods();
 
@@ -72,6 +75,17 @@ public:
 	virtual bool rest_info(const PS3DT::ShapeParameters &p_parameters, PS3DT::ShapeRestInfo *r_info) = 0;
 
 	virtual Vector3 get_closest_point_to_object_volume(RID p_object, const Vector3 p_point) const = 0;
+
+	// Concept Engine: batched ray casts. Casts p_count rays that share p_parameters (from/to are ignored there)
+	// and writes r_hits[i] (1 or 0) and r_results[i] for each. It only calls intersect_ray(), so every backend
+	// and GDExtension server works; big batches run on WorkerThreadPool when begin_parallel_queries() agrees.
+	void intersect_rays(const PS3DT::RayParameters &p_parameters, const Vector3 *p_from, const Vector3 *p_to, int p_count, PS3DT::RayResult *r_results, uint8_t *r_hits);
+
+	// Concept Engine: called on the main thread before a parallel batch. Returning true promises that
+	// intersect_ray() may be called from several WorkerThreadPool threads at once while the calling thread
+	// waits and nothing changes physics state. The default is false (serial), so GodotPhysics3D and
+	// PhysicsDirectSpaceState3DExtension keep stock behaviour. C++ only, not bound: no GDExtension ABI change.
+	virtual bool begin_parallel_queries() { return false; }
 
 	PhysicsDirectSpaceState3D();
 };

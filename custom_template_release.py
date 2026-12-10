@@ -23,4 +23,4 @@ module_openxr_enabled = "no"
 use_mimalloc = "yes"
 x86_64_avx2 = "yes"  # AVX2 baseline; the exe refuses to start (with a message) on pre-Haswell / pre-Zen CPUs
 lto = "full"  # Use lto="thin" when building with use_llvm="yes"
-pgo = "none"  # "generate" -> run Saltstep benchmark -> "use"
+pgo = "none"  # "generate" -> run Saltstep benchmark -> "use" (MSVC only: refused with use_llvm or MinGW)

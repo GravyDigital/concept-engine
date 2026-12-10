@@ -4,7 +4,7 @@
 		Concept Engine: AMD FidelityFX FSR 3.1 / FSR 4 upscaling.
 	</brief_description>
 	<description>
-		Engine singleton of the Concept Engine (not in stock Godot: check [code]Engine.has_singleton("FidelityFXManager")[/code] first). The SDK is loaded the first time something asks for it: a viewport using [constant Viewport.SCALING_3D_MODE_FSR3], or a call to [method is_fsr3_supported]. A project that does neither loads nothing. It needs the signed [code]amd_fidelityfx_loader_vk.dll[/code] and [code]amd_fidelityfx_upscaler_vk.dll[/code] next to the executable; otherwise FSR 3 falls back to FSR 2.2.
+		Engine singleton of the Concept Engine (not in stock Godot: check [code]Engine.has_singleton("FidelityFXManager")[/code] first). The SDK is loaded the first time something asks for it: a viewport using [constant Viewport.SCALING_3D_MODE_FSR3], or a call to [method is_fsr3_supported]. A project that does neither loads nothing. It needs [code]amd_fidelityfx_loader_vk.dll[/code] and [code]amd_fidelityfx_upscaler_vk.dll[/code] next to the executable, each signed by AMD (Authenticode, signer "Advanced Micro Devices"); otherwise FSR 3 falls back to FSR 2.2.
 	</description>
 	<tutorials>
 	</tutorials>
@@ -12,7 +12,7 @@
 		<method name="get_sdk_version" qualifiers="const">
 			<return type="String" />
 			<description>
-				Returns the FSR version the engine was built with.
+				Returns the FSR version of the loaded upscaler provider (for example [code]"FSR 4.0.2"[/code]) once the SDK is bound. Before that, or if the provider doesn't name one, returns the version of the headers the engine was built with.
 			</description>
 		</method>
 		<method name="is_available" qualifiers="const">

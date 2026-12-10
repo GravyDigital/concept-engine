@@ -965,6 +965,33 @@ bool JoltPhysicsServer3D::body_test_motion(RID p_body, const PS3DT::MotionParame
 	return space->get_direct_state()->body_test_motion(*body, p_parameters, r_result);
 }
 
+// Concept Engine: see PhysicsServer3D::begin_parallel_queries(). What makes the queries safe to run at once:
+// - body_owner is a thread-safe RID_PtrOwner, so lookups from several threads are fine.
+// - JoltPhysicsDirectSpaceState3D::body_test_motion() reads the moving body's pose only from its parameters
+//   (`from`), and other bodies through the no-lock narrow phase query and the broad phase query, which Jolt
+//   allows from several threads while the physics system isn't being changed or stepped.
+// - The only lazy writes on that path are flush_pending_objects() and JoltSpace3D::get_direct_state(), both
+//   done here on the calling thread first, so the workers find nothing to do; JoltShape3D::try_build() is
+//   guarded by its own mutex, and Jolt shape references count atomically.
+// - Kinematic bodies (CharacterBody3D) only record a new transform in JoltBody3D::set_transform() and move
+//   at the next step, so the queries never see a half-moved body.
+// With a physics thread the queries could overlap a step, so that case stays serial.
+PhysicsServer3D *JoltPhysicsServer3D::begin_parallel_queries(RID p_space) {
+	if (on_separate_thread) {
+		return nullptr;
+	}
+
+	JoltSpace3D *space = space_owner.get_or_null(p_space);
+	if (space == nullptr || space->is_stepping()) {
+		return nullptr;
+	}
+
+	space->flush_pending_objects();
+	space->get_direct_state();
+
+	return this;
+}
+
 PhysicsDirectBodyState3D *JoltPhysicsServer3D::body_get_direct_state(RID p_body) {
 	ERR_FAIL_COND_V_MSG((on_separate_thread && !doing_sync), nullptr, "Body state is inaccessible right now, wait for iteration or physics process notification.");
 

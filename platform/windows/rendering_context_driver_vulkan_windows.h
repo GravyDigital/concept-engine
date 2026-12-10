@@ -60,6 +60,7 @@ protected:
 public:
 	void surface_destroy(SurfaceID p_surface) override;
 	void streamline_surfaces_rebind(void *p_create_surface_fn) override;
+	void streamline_surfaces_reset() override;
 
 	RenderingContextDriverVulkanWindows();
 	~RenderingContextDriverVulkanWindows() override;

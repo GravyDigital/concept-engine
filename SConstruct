@@ -135,6 +135,7 @@ env.__class__.CommandNoCache = methods.CommandNoCache
 env.__class__.Run = methods.Run
 env.__class__.disable_warnings = methods.disable_warnings
 env.__class__.force_optimization_on_debug = methods.force_optimization_on_debug
+env.__class__.use_baseline_isa = methods.use_baseline_isa  # Concept Engine (x86_64_avx2).
 env.__class__.module_add_dependencies = methods.module_add_dependencies
 env.__class__.module_check_dependencies = methods.module_check_dependencies
 
@@ -807,6 +808,23 @@ elif env.msvc:
             "Supported versions are Visual Studio 2019 and later."
         )
         Exit(255)
+
+# Concept Engine build options: refuse the combinations they don't support, rather than build something that
+# silently ignores them or crashes at startup.
+if env["x86_64_avx2"] and env["platform"] != "windows":
+    # Only Windows has the startup CPU check (platform/windows/cpu_feature_validation.c); elsewhere a CPU without
+    # AVX2 would crash with an illegal instruction instead of getting a message.
+    print_error('"x86_64_avx2=yes" is only supported with "platform=windows" (the only platform with the startup CPU check).')
+    Exit(255)
+if env["use_mimalloc"] and not (env["platform"] == "windows" and env.msvc):
+    # USE_MIMALLOC and its system libraries are only set up in platform/windows/detect.py's configure_msvc;
+    # elsewhere mimalloc would be compiled but never used.
+    print_error('"use_mimalloc=yes" is only supported for Windows builds with MSVC (not MinGW or other platforms).')
+    Exit(255)
+if env["pgo"] != "none" and not (env["platform"] == "windows" and env.msvc and not env.get("use_llvm", False)):
+    # Only MSVC's own /GENPROFILE and /USEPROFILE are wired up (platform/windows/detect.py).
+    print_error('"pgo" is only supported for Windows builds with MSVC\'s own compiler (not use_llvm, MinGW or other platforms).')
+    Exit(255)
 
 # Set x86 CPU instruction sets to use by the compiler's autovectorization.
 if env["arch"] == "x86_64":

@@ -139,6 +139,19 @@
 				Returns [code]true[/code] if the body collided, otherwise, returns [code]false[/code].
 			</description>
 		</method>
+		<method name="move_and_slide_batch" qualifiers="static">
+			<return type="void" />
+			<param index="0" name="bodies" type="CharacterBody3D[]" />
+			<description>
+				[b]Concept Engine only.[/b] Calls [method move_and_slide] on every body in [param bodies], with the collision work of all bodies spread over [WorkerThreadPool] threads. Use it from [method Node._physics_process] for crowds of characters such as bots: set each body's [member velocity] first, call this once, then read each body's results as usual.
+				Each body ends up with the same results as calling [method move_and_slide] on it: position, [member velocity], [method get_real_velocity], [method is_on_floor] and the other floor, wall and ceiling states, slide collisions, and moving-platform data. The return value of each body's [method move_and_slide] is not reported; check [method get_slide_collision_count] instead.
+				How it runs:
+				- On the main thread, each body's state is read (transform, physics delta, platform velocity). Then the motion of every body is solved on worker threads, using only read-only physics queries. Then, on the main thread and in array order, each body's new transform is set (once, so [constant Node3D.NOTIFICATION_TRANSFORM_CHANGED] is sent once per body rather than once per slide) and its move is finished.
+				- Every body sees the other bodies where they were before the batch. With Jolt Physics this is also what [method move_and_slide] does one body at a time, because Jolt moves kinematic bodies at the next physics step, so the results match. With other physics engines the batch runs serially (see below), so the results match too.
+				It falls back to calling [method move_and_slide] on each body in order (same results, no threads) when: fewer than 4 bodies are given; it isn't called on the main thread; [WorkerThreadPool] has a single thread; the physics engine isn't Jolt Physics (or is a GDExtension engine); [member ProjectSettings.physics/3d/run_on_separate_thread] is enabled; a body is listed twice, is [code]null[/code] or is outside the scene tree; or a body is a descendant of another body in the batch.
+				[b]Note:[/b] Don't call this from a thread, and don't change physics state (add, remove or move bodies or shapes) from other threads while it runs.
+			</description>
+		</method>
 	</methods>
 	<members>
 		<member name="floor_block_on_wall" type="bool" setter="set_floor_block_on_wall_enabled" getter="is_floor_block_on_wall_enabled" default="true">
@@ -179,6 +192,11 @@
 			If the body is at least this close to another body, it will consider them to be colliding and will be pushed away before performing the actual motion.
 			A higher value means it's more flexible for detecting collision, which helps with consistently detecting walls and floors.
 			A lower value forces the collision algorithm to use more exact detection, so it can be used in cases that specifically require precision, e.g at very low scale to avoid visible jittering, or for stability with a stack of character bodies.
+		</member>
+		<member name="skip_unchanged_transform" type="bool" setter="set_skip_unchanged_transform" getter="is_skip_unchanged_transform_enabled" default="false">
+			[b]Concept Engine only.[/b] If [code]true[/code], [method move_and_slide] solves the motion on a copy of the body's global transform and sets the node's transform once at the end, and not at all when the result equals the transform the body started with. This saves re-pushing the transforms of the body's whole subtree (meshes, skeletons, attachments) for characters that stand still. The motion results are the same as with [code]false[/code].
+			When the transform is left alone, [constant Node3D.NOTIFICATION_TRANSFORM_CHANGED] isn't sent and the physics body isn't woken up, so it may go to sleep until it moves again. With [code]false[/code] (the default) [method move_and_slide] behaves exactly as in stock Godot.
+			[b]Note:[/b] This property is never saved into scenes (stock Godot doesn't know it); set it from code.
 		</member>
 		<member name="slide_on_ceiling" type="bool" setter="set_slide_on_ceiling_enabled" getter="is_slide_on_ceiling_enabled" default="true">
 			If [code]true[/code], during a jump against the ceiling, the body will slide, if [code]false[/code] it will be stopped and will fall vertically.

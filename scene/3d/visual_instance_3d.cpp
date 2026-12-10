@@ -527,6 +527,50 @@ bool GeometryInstance3D::is_ignoring_occlusion_culling() {
 	return ignore_occlusion_culling;
 }
 
+// Concept Engine: shadow_max_distance. 0 (the default) leaves shadow casting exactly as stock.
+void GeometryInstance3D::set_shadow_max_distance(float p_distance) {
+	shadow_max_distance = MAX(p_distance, 0.0f);
+	RS::get_singleton()->instance_geometry_set_shadow_max_distance(get_instance(), shadow_max_distance);
+}
+
+float GeometryInstance3D::get_shadow_max_distance() const {
+	return shadow_max_distance;
+}
+
+// Concept Engine: visibility feedback. The culler only records instances that opted in here.
+void GeometryInstance3D::set_visibility_feedback(bool p_enabled) {
+	if (visibility_feedback == p_enabled) {
+		return;
+	}
+	visibility_feedback = p_enabled;
+	RS::get_singleton()->instance_set_visibility_feedback(get_instance(), visibility_feedback);
+}
+
+bool GeometryInstance3D::is_visibility_feedback_enabled() const {
+	return visibility_feedback;
+}
+
+int64_t GeometryInstance3D::get_last_visible_frame() const {
+	if (!visibility_feedback) {
+		return -1;
+	}
+	return RS::get_singleton()->instance_get_last_visible_frame(get_instance());
+}
+
+bool GeometryInstance3D::is_visible_on_screen(int p_frames) const {
+	if (!visibility_feedback) {
+		return false;
+	}
+	const int64_t last_visible = RS::get_singleton()->instance_get_last_visible_frame(get_instance());
+	if (last_visible < 0) {
+		return false;
+	}
+	// Both numbers come from the same render-thread frame counter, so they compare directly. A
+	// value newer than "now" (the culler moved on between the two reads) counts as visible.
+	const int64_t last_cull = RS::get_singleton()->get_last_cull_frame();
+	return last_cull - last_visible < (int64_t)MAX(p_frames, 1);
+}
+
 Ref<TriangleMesh> GeometryInstance3D::generate_triangle_mesh() const {
 	return Ref<TriangleMesh>();
 }
@@ -617,6 +661,14 @@ void GeometryInstance3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_custom_aabb", "aabb"), &GeometryInstance3D::set_custom_aabb);
 	ClassDB::bind_method(D_METHOD("get_custom_aabb"), &GeometryInstance3D::get_custom_aabb);
 
+	// Concept Engine: shadow_max_distance and visibility feedback.
+	ClassDB::bind_method(D_METHOD("set_shadow_max_distance", "distance"), &GeometryInstance3D::set_shadow_max_distance);
+	ClassDB::bind_method(D_METHOD("get_shadow_max_distance"), &GeometryInstance3D::get_shadow_max_distance);
+	ClassDB::bind_method(D_METHOD("set_visibility_feedback", "enabled"), &GeometryInstance3D::set_visibility_feedback);
+	ClassDB::bind_method(D_METHOD("is_visibility_feedback_enabled"), &GeometryInstance3D::is_visibility_feedback_enabled);
+	ClassDB::bind_method(D_METHOD("get_last_visible_frame"), &GeometryInstance3D::get_last_visible_frame);
+	ClassDB::bind_method(D_METHOD("is_visible_on_screen", "frames"), &GeometryInstance3D::is_visible_on_screen, DEFVAL(1));
+
 	ADD_GROUP("Geometry", "");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "material_override", PROPERTY_HINT_RESOURCE_TYPE, "BaseMaterial3D,ShaderMaterial", PROPERTY_USAGE_DEFAULT), "set_material_override", "get_material_override");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "material_overlay", PROPERTY_HINT_RESOURCE_TYPE, "BaseMaterial3D,ShaderMaterial", PROPERTY_USAGE_DEFAULT), "set_material_overlay", "get_material_overlay");
@@ -626,6 +678,10 @@ void GeometryInstance3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::AABB, "custom_aabb", PROPERTY_HINT_NONE, "suffix:m"), "set_custom_aabb", "get_custom_aabb");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lod_bias", PROPERTY_HINT_RANGE, "0.001,128,0.001"), "set_lod_bias", "get_lod_bias");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ignore_occlusion_culling"), "set_ignore_occlusion_culling", "is_ignoring_occlusion_culling");
+	// Concept Engine: script-only (PROPERTY_USAGE_NONE): not saved to scenes and not in the inspector, so a
+	// scene saved by this engine still loads in stock 4.8 (AGENTS.md, rule C.1).
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "shadow_max_distance", PROPERTY_HINT_RANGE, "0,4096,0.01,or_greater,suffix:m", PROPERTY_USAGE_NONE), "set_shadow_max_distance", "get_shadow_max_distance");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "visibility_feedback", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_visibility_feedback", "is_visibility_feedback_enabled");
 
 	ADD_GROUP("Global Illumination", "gi_");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "gi_mode", PROPERTY_HINT_ENUM, "Disabled,Static,Dynamic"), "set_gi_mode", "get_gi_mode");

@@ -157,8 +157,12 @@ public:
 	virtual bool is_colorspace_externally_managed() const { return false; }
 	// Concept Engine: NVIDIA DLSS frame generation finds a swapchain's window through the surface, so once it is
 	// usable the platform re-creates its window surfaces (and makes later ones) with Streamline's
-	// vkCreateWin32SurfaceKHR. p_create_surface_fn is that function; nullptr goes back to the loader's.
+	// vkCreateWin32SurfaceKHR, p_create_surface_fn. Only call it while no swapchain exists: it destroys and re-makes
+	// every surface.
 	virtual void streamline_surfaces_rebind(void *p_create_surface_fn) {}
+	// Concept Engine: Streamline has shut down (its DLL is unloaded): later surfaces are made with the loader's function
+	// again. Existing surfaces are left alone (swapchains may still use them).
+	virtual void streamline_surfaces_reset() {}
 	bool is_colorspace_supported() const;
 
 	// Vulkan-only methods.

@@ -1669,6 +1669,12 @@
 				Returns the time taken to setup rendering on the CPU in milliseconds. This value is shared across all viewports and does [i]not[/i] require [method viewport_set_measure_render_time] to be enabled on a viewport to be queried. See also [method viewport_get_measured_render_time_cpu].
 			</description>
 		</method>
+		<method name="get_last_cull_frame" qualifiers="const">
+			<return type="int" />
+			<description>
+				[i]Concept Engine only.[/i] Returns the renderer's frame number (the same counter as [method instance_get_last_visible_frame]) of the most recent camera cull, or [code]-1[/code] before the first one. Reflection probe captures don't update it. Like [method instance_get_last_visible_frame], it reads a value the culler publishes and never waits for the render thread. [code]get_last_cull_frame() - instance_get_last_visible_frame(instance)[/code] is how many rendered frames ago the instance was last on screen ([code]0[/code] = in the latest one); [method GeometryInstance3D.is_visible_on_screen] does this for you.
+			</description>
+		</method>
 		<method name="get_rendering_device" qualifiers="const">
 			<return type="RenderingDevice" />
 			<description>
@@ -1959,6 +1965,16 @@
 				Sets the per-instance shader uniform on the specified 3D geometry instance. Equivalent to [method GeometryInstance3D.set_instance_shader_parameter].
 			</description>
 		</method>
+		<method name="instance_geometry_set_shadow_max_distance">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="distance" type="float" />
+			<description>
+				[i]Concept Engine only.[/i] Stops the instance from casting shadows (directional cascades, omni, spot and area light shadows) while the center of its bounding box is farther than [param distance] from the camera the scene is rendered with (not from the light). [code]0.0[/code] (the default; negative values count as [code]0.0[/code]) means no limit, exactly as in stock Godot. The instance itself is still drawn. Equivalent to [member GeometryInstance3D.shadow_max_distance].
+				Instances that never set it pay one bit test per directional shadow cull and one compare per omni/spot/area shadow caster.
+				[b]Note:[/b] An omni or spot light shadow is only redrawn when the light's shadow is updated, so a caster that crosses the distance may stay in, or out of, an unchanged cached shadow until then.
+			</description>
+		</method>
 		<method name="instance_geometry_set_transparency">
 			<return type="void" />
 			<param index="0" name="instance" type="RID" />
@@ -1980,6 +1996,14 @@
 			<param index="5" name="fade_mode" type="int" enum="RenderingServer.VisibilityRangeFadeMode" />
 			<description>
 				Sets the visibility range values for the given geometry instance. Equivalent to [member GeometryInstance3D.visibility_range_begin] and related properties.
+			</description>
+		</method>
+		<method name="instance_get_last_visible_frame" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="instance" type="RID" />
+			<description>
+				[i]Concept Engine only.[/i] Returns the renderer's frame number (the render thread's own frame counter, the one [method get_last_cull_frame] returns, not [method Engine.get_frames_drawn]) of the last camera cull in which [param instance] passed frustum, layer, visibility range and occlusion culling, or [code]-1[/code] if it hasn't since [method instance_set_visibility_feedback] turned feedback on, or feedback is off, or the instance doesn't exist. Every camera (each [Viewport] with 3D) counts; reflection probe captures don't. A [code]SHADOW_CASTING_SETTING_SHADOWS_ONLY[/code] instance is never "visible".
+				This does not wait for the render thread: it reads a value the culler stores atomically, so it is cheap enough to poll every frame. With a separate render thread the answer is up to one frame behind the main thread; right after feedback is turned on it is [code]-1[/code] until the next cull.
 			</description>
 		</method>
 		<method name="instance_set_base">
@@ -2063,6 +2087,14 @@
 			<param index="1" name="transform" type="Transform3D" />
 			<description>
 				Sets the world space transform of the instance. Equivalent to [member Node3D.global_transform].
+			</description>
+		</method>
+		<method name="instance_set_visibility_feedback">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="enabled" type="bool" />
+			<description>
+				[i]Concept Engine only.[/i] If [param enabled] is [code]true[/code], the culler records the last frame [param instance] was on screen, read with [method instance_get_last_visible_frame]. Off by default: instances that never turn it on cost one bit test per visible instance. Turning it off forgets the recorded frame. Equivalent to [member GeometryInstance3D.visibility_feedback].
 			</description>
 		</method>
 		<method name="instance_set_visibility_parent">
@@ -3792,6 +3824,14 @@
 			<param index="1" name="base_transform" type="Transform2D" />
 			<description>
 				Sets the base [Transform2D] to use for the specified skeleton.
+			</description>
+		</method>
+		<method name="skeleton_set_transforms">
+			<return type="void" />
+			<param index="0" name="skeleton" type="RID" />
+			<param index="1" name="transforms" type="PackedFloat32Array" />
+			<description>
+				[i]Concept Engine only.[/i] Sets every bone transform of a 3D [param skeleton] at once: the same result as calling [method skeleton_bone_set_transform] for each bone, but sent to the render thread as one command. [param transforms] holds 12 floats per bone, for exactly [method skeleton_get_bone_count] bones: the three rows of the basis, each followed by that row's origin component ([code]basis.x.x, basis.y.x, basis.z.x, origin.x, basis.x.y, basis.y.y, basis.z.y, origin.y, basis.x.z, basis.y.z, basis.z.z, origin.z[/code]). Any other size is an error and changes nothing. [Skeleton3D] uses this itself for its skins.
 			</description>
 		</method>
 		<method name="sky_bake_panorama">

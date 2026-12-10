@@ -8,14 +8,11 @@ if env.get("use_mimalloc", False):
     env_mi.disable_warnings()
     env_mi.Prepend(CPPPATH=["#thirdparty/mimalloc/include", "#thirdparty/mimalloc/src"])
     env_mi.AppendUnique(CPPDEFINES=["MI_STATIC_LIB", "MI_SKIP_COLLECT_ON_EXIT=1"])
-    if env.get("x86_64_avx2", False):
-        # mimalloc initializes from a TLS callback, before the CPU check in cpu_feature_validation.c runs,
-        # so it is built for the stock SSE4.2 baseline and outside LTO.
-        for flag in ["/arch:AVX2", "/GL", "-flto", "-flto=thin", "-mavx2", "-mfma", "-mbmi", "-mbmi2", "-mf16c", "-mlzcnt", "-mmovbe"]:
-            while flag in env_mi["CCFLAGS"]:
-                env_mi["CCFLAGS"].remove(flag)
-        if env.msvc:
-            env_mi.Append(CCFLAGS=["/d2archSSE42"])
+    # mimalloc initializes from a TLS callback, before the CPU check in cpu_feature_validation.c runs, so like that
+    # check it is plain x86_64 code (not even SSE4.2) outside LTO: an old CPU then gets the check's message box
+    # instead of an illegal-instruction crash. It includes no engine headers, so this mixes no ODR-shared code.
+    if env["arch"] == "x86_64":
+        env_mi.use_baseline_isa("x86-64", strip_lto=True)
     env_mi.add_source_files(env.core_sources, ["#thirdparty/mimalloc/src/static.c"])
 
     env_mem = env.Clone()

@@ -1200,6 +1200,83 @@ void RendererSceneCull::instance_set_ignore_culling(RID p_instance, bool p_enabl
 	}
 }
 
+// Concept Engine: per-instance shadow distance. Stored on the Instance and mirrored as an InstanceData
+// flag, so the culling loops only look at the distance for instances that set one.
+void RendererSceneCull::instance_geometry_set_shadow_max_distance(RID p_instance, float p_distance) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	// Negative or NaN means "no limit", the same as 0, so the culling tests never see one.
+	instance->shadow_max_distance = (p_distance > 0.0f) ? p_distance : 0.0f;
+
+	if (instance->scenario && instance->array_index >= 0) {
+		InstanceData &idata = instance->scenario->instance_data[instance->array_index];
+		if (instance->shadow_max_distance > 0.0f) {
+			idata.flags |= InstanceData::FLAG_SHADOW_MAX_DISTANCE;
+		} else {
+			idata.flags &= ~InstanceData::FLAG_SHADOW_MAX_DISTANCE;
+		}
+	}
+}
+
+// Concept Engine: visibility feedback. Runs on the render thread (it is a queued FUNC), never while
+// culling, so the culler can't be writing through the pointer this frees.
+void RendererSceneCull::instance_set_visibility_feedback(RID p_instance, bool p_enabled) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+
+	if (p_enabled == (instance->visibility_feedback != nullptr)) {
+		return;
+	}
+
+	if (p_enabled) {
+		VisibilityFeedback *feedback = memnew(VisibilityFeedback);
+		{
+			MutexLock lock(visibility_feedback_mutex);
+			visibility_feedback_map.insert(p_instance, feedback);
+		}
+		instance->visibility_feedback = feedback;
+	} else {
+		_visibility_feedback_release(instance);
+	}
+
+	if (instance->scenario && instance->array_index >= 0) {
+		InstanceData &idata = instance->scenario->instance_data[instance->array_index];
+		if (instance->visibility_feedback) {
+			idata.flags |= InstanceData::FLAG_VISIBILITY_FEEDBACK;
+		} else {
+			idata.flags &= ~InstanceData::FLAG_VISIBILITY_FEEDBACK;
+		}
+	}
+}
+
+void RendererSceneCull::_visibility_feedback_release(Instance *p_instance) {
+	if (!p_instance->visibility_feedback) {
+		return;
+	}
+	{
+		// Unregister first: once it is out of the map no main-thread reader can reach it.
+		MutexLock lock(visibility_feedback_mutex);
+		visibility_feedback_map.erase(p_instance->self);
+	}
+	memdelete(p_instance->visibility_feedback);
+	p_instance->visibility_feedback = nullptr;
+}
+
+// Called from the main thread without syncing the render thread: it reads only the map (under its
+// mutex) and the atomic, never the Instance, whose owner is the render thread.
+int64_t RendererSceneCull::instance_get_last_visible_frame(RID p_instance) const {
+	MutexLock lock(visibility_feedback_mutex);
+	VisibilityFeedback *const *feedback = visibility_feedback_map.getptr(p_instance);
+	if (!feedback) {
+		return -1;
+	}
+	return (*feedback)->frame.load(std::memory_order_relaxed);
+}
+
+int64_t RendererSceneCull::get_last_cull_frame() const {
+	return last_cull_frame.load(std::memory_order_relaxed);
+}
+
 Vector<ObjectID> RendererSceneCull::instances_cull_aabb(const AABB &p_aabb, RID p_scenario) const {
 	Vector<ObjectID> instances;
 	Scenario *scenario = scenario_owner.get_or_null(p_scenario);
@@ -1874,6 +1951,13 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 		if (p_instance->ignore_all_culling) {
 			idata.flags |= InstanceData::FLAG_IGNORE_ALL_CULLING;
 		}
+		// Concept Engine: opt-in shadow distance and visibility feedback.
+		if (p_instance->shadow_max_distance > 0.0f) {
+			idata.flags |= InstanceData::FLAG_SHADOW_MAX_DISTANCE;
+		}
+		if (p_instance->visibility_feedback) {
+			idata.flags |= InstanceData::FLAG_VISIBILITY_FEEDBACK;
+		}
 
 		p_instance->scenario->instance_data.push_back(idata);
 		p_instance->scenario->instance_aabbs.push_back(InstanceBounds(p_instance->transformed_aabb));
@@ -2460,7 +2544,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 					for (int j = 0; j < (int)instance_shadow_cull_result.size(); j++) {
 						Instance *instance = instance_shadow_cull_result[j];
 						const bool is_inactive_particle = (instance->base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(instance->base);
-						if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows || !(p_visible_layers & instance->layer_mask & RSG::light_storage->light_get_shadow_caster_mask(p_instance->base)) || is_inactive_particle) {
+						if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows || !(p_visible_layers & instance->layer_mask & RSG::light_storage->light_get_shadow_caster_mask(p_instance->base)) || is_inactive_particle || _instance_beyond_shadow_distance(instance, p_cam_transform.origin)) { // Concept Engine: shadow_max_distance.
 							continue;
 						} else {
 							if (static_cast<InstanceGeometryData *>(instance->base_data)->material_is_animated) {
@@ -2544,7 +2628,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 					for (int j = 0; j < (int)instance_shadow_cull_result.size(); j++) {
 						Instance *instance = instance_shadow_cull_result[j];
 						const bool is_inactive_particle = (instance->base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(instance->base);
-						if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows || !(p_visible_layers & instance->layer_mask & RSG::light_storage->light_get_shadow_caster_mask(p_instance->base)) || is_inactive_particle) {
+						if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows || !(p_visible_layers & instance->layer_mask & RSG::light_storage->light_get_shadow_caster_mask(p_instance->base)) || is_inactive_particle || _instance_beyond_shadow_distance(instance, p_cam_transform.origin)) { // Concept Engine: shadow_max_distance.
 							continue;
 						} else {
 							if (static_cast<InstanceGeometryData *>(instance->base_data)->material_is_animated) {
@@ -2613,7 +2697,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 			for (int j = 0; j < (int)instance_shadow_cull_result.size(); j++) {
 				Instance *instance = instance_shadow_cull_result[j];
 				const bool is_inactive_particle = (instance->base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(instance->base);
-				if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows || !(p_visible_layers & instance->layer_mask & RSG::light_storage->light_get_shadow_caster_mask(p_instance->base)) || is_inactive_particle) {
+				if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows || !(p_visible_layers & instance->layer_mask & RSG::light_storage->light_get_shadow_caster_mask(p_instance->base)) || is_inactive_particle || _instance_beyond_shadow_distance(instance, p_cam_transform.origin)) { // Concept Engine: shadow_max_distance.
 					continue;
 				} else {
 					if (static_cast<InstanceGeometryData *>(instance->base_data)->material_is_animated) {
@@ -2680,7 +2764,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 			for (int j = 0; j < (int)instance_shadow_cull_result.size(); j++) {
 				Instance *instance = instance_shadow_cull_result[j];
 				const bool is_inactive_particle = (instance->base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(instance->base);
-				if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows || !(p_visible_layers & instance->layer_mask & RSG::light_storage->light_get_shadow_caster_mask(p_instance->base)) || is_inactive_particle) {
+				if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows || !(p_visible_layers & instance->layer_mask & RSG::light_storage->light_get_shadow_caster_mask(p_instance->base)) || is_inactive_particle || _instance_beyond_shadow_distance(instance, p_cam_transform.origin)) { // Concept Engine: shadow_max_distance.
 					continue;
 				} else {
 					if (static_cast<InstanceGeometryData *>(instance->base_data)->material_is_animated) {
@@ -3011,6 +3095,14 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 				} else if (((1 << base_type) & RSE::INSTANCE_GEOMETRY_MASK) && !(idata.flags & InstanceData::FLAG_CAST_SHADOWS_ONLY)) {
 					bool keep = true;
 
+					// Concept Engine: visibility feedback. It passed this camera's frustum, layers, visibility
+					// range and occlusion. Reflection probe captures don't count as "on screen". A relaxed store
+					// is enough: the reader only wants a recent frame number, not ordering with other data, and
+					// threaded cull workers of one frame all store the same value.
+					if ((idata.flags & InstanceData::FLAG_VISIBILITY_FEEDBACK) && cull_data.render_reflection_probe == nullptr) {
+						idata.instance->visibility_feedback->frame.store((int64_t)frame_number, std::memory_order_relaxed);
+					}
+
 					if (idata.flags & InstanceData::FLAG_REDRAW_IF_VISIBLE) {
 						RenderingServerDefault::redraw_request();
 					}
@@ -3264,7 +3356,14 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 				}
 			}
 
-			for (uint32_t j = 0; j < cull_data.cull->shadow_count; j++) {
+			// Concept Engine: shadow_max_distance. An instance that set one and is farther than that from the
+			// camera casts no directional shadow; for everything else this is the stock loop.
+			uint32_t directional_shadow_count = cull_data.cull->shadow_count;
+			if ((idata.flags & InstanceData::FLAG_SHADOW_MAX_DISTANCE) && directional_shadow_count > 0 && _instance_beyond_shadow_distance(idata.instance, cull_data.cam_transform.origin)) {
+				directional_shadow_count = 0;
+			}
+
+			for (uint32_t j = 0; j < directional_shadow_count; j++) {
 				for (uint32_t k = 0; k < cull_data.cull->shadows[j].cascade_count; k++) {
 					if (!light_culler->cull_directional_light(cull_data.scenario->instance_aabbs[i], j, k)) { // pass the cascade index
 						continue;
@@ -3379,6 +3478,11 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 	Vector<Plane> planes = p_camera_data->main_projection.get_projection_planes(p_camera_data->main_transform);
 	cull.frustum = Frustum(planes);
+
+	if (!render_reflection_probe) {
+		// Concept Engine: visibility feedback's "now". One relaxed store per camera render.
+		last_cull_frame.store((int64_t)RSG::rasterizer->get_frame_number(), std::memory_order_relaxed);
+	}
 
 	Vector<RID> directional_lights;
 	// directional lights
@@ -4453,6 +4557,8 @@ bool RendererSceneCull::free(RID p_rid) {
 		instance->instance_uniforms.free(instance->self);
 		update_dirty_instances(); //in case something changed this
 
+		_visibility_feedback_release(instance); // Concept Engine.
+
 		instance_owner.free(p_rid);
 	} else {
 		return false;
@@ -4572,6 +4678,15 @@ RendererSceneCull::~RendererSceneCull() {
 	scene_cull_result_threads.clear();
 
 	memdelete(dummy_occlusion_culling);
+
+	// Concept Engine: feedback of instances that were never freed (leaked RIDs) goes with the server.
+	{
+		MutexLock lock(visibility_feedback_mutex);
+		for (KeyValue<RID, VisibilityFeedback *> &E : visibility_feedback_map) {
+			memdelete(E.value);
+		}
+		visibility_feedback_map.clear();
+	}
 
 	if (light_culler) {
 		memdelete(light_culler);

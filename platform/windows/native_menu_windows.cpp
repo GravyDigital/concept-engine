@@ -32,6 +32,7 @@
 
 #include "display_server_windows.h"
 
+#include "main/concept_tools.h" // Concept Engine --offscreen.
 #include "scene/resources/image_texture.h"
 
 HBITMAP NativeMenuWindows::_make_bitmap(const Ref<Image> &p_img) const {
@@ -105,7 +106,9 @@ bool NativeMenuWindows::has_feature(Feature p_feature) const {
 		// case FEATURE_HOVER_CALLBACK:
 		// case FEATURE_KEY_CALLBACK:
 		case FEATURE_POPUP_MENU:
-			return true;
+			// Concept Engine --offscreen: a native popup activates the window and runs a modal loop that waits for a
+			// click nobody makes, so PopupMenu uses its own (embedded or hidden-window) menu instead.
+			return !ConceptTools::is_offscreen();
 		default:
 			return false;
 	}
@@ -175,8 +178,12 @@ void NativeMenuWindows::popup(const RID &p_rid, const Vector2i &p_position) {
 	if (md->is_rtl) {
 		flags |= TPM_LAYOUTRTL;
 	}
-	SetForegroundWindow(hwnd);
-	TrackPopupMenuEx(md->menu, flags, p_position.x, p_position.y, hwnd, nullptr);
+	// Concept Engine --offscreen: never activate the window or enter TrackPopupMenuEx's modal loop (it would block an
+	// unattended run). The menu counts as opened and closed at once, so the close callback still runs.
+	if (!ConceptTools::is_offscreen()) {
+		SetForegroundWindow(hwnd);
+		TrackPopupMenuEx(md->menu, flags, p_position.x, p_position.y, hwnd, nullptr);
+	}
 
 	if (md->close_cb.is_valid()) {
 		Variant ret;

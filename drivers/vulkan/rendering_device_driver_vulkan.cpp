@@ -1502,10 +1502,12 @@ void RenderingDeviceDriverVulkan::_initialize_upscaler_sdks() {
 			enabled_features.insert("vulkanMemoryModel");
 			enabled_features.insert("vulkanMemoryModelDeviceScope");
 		}
+		// VulkanInfo's queue indices are where Streamline's own queues start. Without extra queues none were made, so
+		// point at the engine's own graphics queue (index 0), which exists, never past the end of the family.
 		uint32_t sl_gfx_family = gfx_family;
-		uint32_t sl_gfx_index = gfx_family != UINT32_MAX ? queue_families[gfx_family].size() : 0;
+		uint32_t sl_gfx_index = 0;
 		uint32_t sl_cmp_family = gfx_family;
-		uint32_t sl_cmp_index = sl_gfx_index;
+		uint32_t sl_cmp_index = 0;
 		if (sl_extra_queues_created) {
 			sl_gfx_family = sl_graphics_queue_family;
 			sl_gfx_index = sl_graphics_queue_index;
@@ -1532,6 +1534,9 @@ void RenderingDeviceDriverVulkan::_initialize_upscaler_sdks() {
 				device_functions.GetSwapchainImagesKHR = get_images;
 				device_functions.AcquireNextImageKHR = acquire;
 				device_functions.QueuePresentKHR = present;
+				// RenderingDevice::initialize() made the main window's surface before this driver; frame generation
+				// only ever acts on its swapchain.
+				streamline_main_surface = context_driver->surface_get_from_window(DisplayServerEnums::MAIN_WINDOW_ID);
 				if (sl->is_frame_generation_supported()) {
 					// No swapchain exists yet: make the window surfaces through Streamline so frame generation knows them.
 					void *create_surface = sl->get_instance_proc_proxy(context_driver->instance_get(), "vkCreateWin32SurfaceKHR");
@@ -2537,6 +2542,47 @@ RDD::TextureSamples RenderingDeviceDriverVulkan::texture_get_nearest_supported_s
 	return TextureSamples(Math::get_shift_from_power_of_2((uint32_t)_ensure_supported_sample_count(p_format.samples)));
 }
 
+// Concept Engine: the Vulkan usage flags for RD texture usage bits, moved out of texture_create() unchanged so
+// texture_usage_to_native() gives vendor upscaler SDKs exactly what the image was created with.
+static VkImageUsageFlags _rd_texture_usage_to_vk(uint32_t p_usage_bits) {
+	VkImageUsageFlags usage = 0;
+	if ((p_usage_bits & RDD::TEXTURE_USAGE_SAMPLING_BIT)) {
+		usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+	}
+	if ((p_usage_bits & RDD::TEXTURE_USAGE_STORAGE_BIT)) {
+		usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+	}
+	if ((p_usage_bits & RDD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT)) {
+		usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+	}
+	if ((p_usage_bits & (RDD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RDD::TEXTURE_USAGE_DEPTH_RESOLVE_ATTACHMENT_BIT))) {
+		usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+	}
+	if ((p_usage_bits & RDD::TEXTURE_USAGE_INPUT_ATTACHMENT_BIT)) {
+		usage |= VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+	}
+	if ((p_usage_bits & RDD::TEXTURE_USAGE_VRS_ATTACHMENT_BIT) && (p_usage_bits & RDD::TEXTURE_USAGE_VRS_FRAGMENT_SHADING_RATE_BIT)) {
+		usage |= VK_IMAGE_USAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR;
+	}
+	if ((p_usage_bits & RDD::TEXTURE_USAGE_VRS_ATTACHMENT_BIT) && (p_usage_bits & RDD::TEXTURE_USAGE_VRS_FRAGMENT_DENSITY_MAP_BIT)) {
+		usage |= VK_IMAGE_USAGE_FRAGMENT_DENSITY_MAP_BIT_EXT;
+	}
+	if ((p_usage_bits & RDD::TEXTURE_USAGE_CAN_UPDATE_BIT)) {
+		usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+	}
+	if ((p_usage_bits & RDD::TEXTURE_USAGE_CAN_COPY_FROM_BIT)) {
+		usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+	}
+	if ((p_usage_bits & RDD::TEXTURE_USAGE_CAN_COPY_TO_BIT)) {
+		usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+	}
+	return usage;
+}
+
+uint64_t RenderingDeviceDriverVulkan::texture_usage_to_native(uint32_t p_usage_bits) const {
+	return _rd_texture_usage_to_vk(p_usage_bits);
+}
+
 RDD::TextureID RenderingDeviceDriverVulkan::texture_create(const TextureFormat &p_format, const TextureView &p_view) {
 	VkImageCreateInfo create_info = {};
 	create_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -2592,36 +2638,8 @@ RDD::TextureID RenderingDeviceDriverVulkan::texture_create(const TextureFormat &
 	create_info.tiling = (p_format.usage_bits & TEXTURE_USAGE_CPU_READ_BIT) ? VK_IMAGE_TILING_LINEAR : VK_IMAGE_TILING_OPTIMAL;
 
 	// Usage.
-	if ((p_format.usage_bits & TEXTURE_USAGE_SAMPLING_BIT)) {
-		create_info.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
-	}
-	if ((p_format.usage_bits & TEXTURE_USAGE_STORAGE_BIT)) {
-		create_info.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
-	}
-	if ((p_format.usage_bits & TEXTURE_USAGE_COLOR_ATTACHMENT_BIT)) {
-		create_info.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-	}
-	if ((p_format.usage_bits & (TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | TEXTURE_USAGE_DEPTH_RESOLVE_ATTACHMENT_BIT))) {
-		create_info.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-	}
-	if ((p_format.usage_bits & TEXTURE_USAGE_INPUT_ATTACHMENT_BIT)) {
-		create_info.usage |= VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
-	}
-	if ((p_format.usage_bits & TEXTURE_USAGE_VRS_ATTACHMENT_BIT) && (p_format.usage_bits & TEXTURE_USAGE_VRS_FRAGMENT_SHADING_RATE_BIT)) {
-		create_info.usage |= VK_IMAGE_USAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR;
-	}
-	if ((p_format.usage_bits & TEXTURE_USAGE_VRS_ATTACHMENT_BIT) && (p_format.usage_bits & TEXTURE_USAGE_VRS_FRAGMENT_DENSITY_MAP_BIT)) {
-		create_info.usage |= VK_IMAGE_USAGE_FRAGMENT_DENSITY_MAP_BIT_EXT;
-	}
-	if ((p_format.usage_bits & TEXTURE_USAGE_CAN_UPDATE_BIT)) {
-		create_info.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-	}
-	if ((p_format.usage_bits & TEXTURE_USAGE_CAN_COPY_FROM_BIT)) {
-		create_info.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-	}
-	if ((p_format.usage_bits & TEXTURE_USAGE_CAN_COPY_TO_BIT)) {
-		create_info.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-	}
+	// Concept Engine: one mapping, shared with texture_usage_to_native() (the upscaler SDKs describe images with it).
+	create_info.usage |= _rd_texture_usage_to_vk(p_format.usage_bits);
 
 	create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 	create_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -3978,9 +3996,9 @@ Error RenderingDeviceDriverVulkan::swap_chain_resize(CommandQueueID p_cmd_queue,
 	SwapChain *swap_chain = (SwapChain *)(p_swap_chain.id);
 
 #ifdef STREAMLINE_ENABLED
-	// DLSS frame generation must be off while a swapchain is replaced. (Not for the retries of a window without one,
-	// such as a minimized window that has no size to make one at.)
-	if (swapchain_functions_hooked && swap_chain->vk_swapchain != VK_NULL_HANDLE && StreamlineManager::get_singleton() != nullptr) {
+	// DLSS frame generation must be off while the main window's swapchain is replaced. (Not for the retries of a
+	// window without one, such as a minimized window that has no size to make one at, nor for other windows.)
+	if (_is_streamline_main_surface(swap_chain->surface) && swap_chain->vk_swapchain != VK_NULL_HANDLE) {
 		StreamlineManager::get_singleton()->swapchain_recreating();
 	}
 #endif
@@ -3989,8 +4007,9 @@ Error RenderingDeviceDriverVulkan::swap_chain_resize(CommandQueueID p_cmd_queue,
 	_swap_chain_release(swap_chain);
 
 #ifdef STREAMLINE_ENABLED
-	// DLSS frame generation is loaded or unloaded here, between the old swapchain and the new one (the GPU is idle).
-	if (swapchain_functions_hooked && StreamlineManager::get_singleton() != nullptr) {
+	// DLSS frame generation is loaded or unloaded here, between the main window's old swapchain and its new one (the
+	// GPU is idle). Other windows (a popup's first swapchain, say) never do it.
+	if (_is_streamline_main_surface(swap_chain->surface)) {
 		StreamlineManager::get_singleton()->swapchain_before_create();
 	}
 #endif
@@ -4310,8 +4329,8 @@ RDD::FramebufferID RenderingDeviceDriverVulkan::swap_chain_acquire_framebuffer(C
 	SwapChain *swap_chain = (SwapChain *)(p_swap_chain.id);
 	bool streamline_rebuild = false;
 #ifdef STREAMLINE_ENABLED
-	// DLSS frame generation was turned on or off: re-make the swapchain with or without it.
-	streamline_rebuild = swapchain_functions_hooked && StreamlineManager::get_singleton() != nullptr && StreamlineManager::get_singleton()->take_swapchain_rebuild();
+	// DLSS frame generation was turned on or off: re-make the main window's swapchain with or without it.
+	streamline_rebuild = _is_streamline_main_surface(swap_chain->surface) && StreamlineManager::get_singleton()->take_swapchain_rebuild();
 #endif
 	if ((swap_chain->vk_swapchain == VK_NULL_HANDLE) || streamline_rebuild || context_driver->surface_get_needs_resize(swap_chain->surface)) {
 		// The surface does not have a valid swap chain or it indicates it requires a resize.
@@ -7822,6 +7841,14 @@ RenderingDeviceDriverVulkan::RenderingDeviceDriverVulkan(RenderingContextDriverV
 	max_descriptor_sets_per_pool = GLOBAL_GET("rendering/rendering_device/vulkan/max_descriptors_per_pool");
 }
 
+bool RenderingDeviceDriverVulkan::_is_streamline_main_surface(RenderingContextDriver::SurfaceID p_surface) const {
+#ifdef STREAMLINE_ENABLED
+	return swapchain_functions_hooked && streamline_main_surface != 0 && p_surface == streamline_main_surface && StreamlineManager::get_singleton() != nullptr;
+#else
+	return false;
+#endif
+}
+
 bool RenderingDeviceDriverVulkan::has_external_sdks() const {
 	if (!upscaler_sdks_bound) {
 		return false;
@@ -7858,6 +7885,10 @@ void RenderingDeviceDriverVulkan::shutdown_external_sdks() {
 		StreamlineManager::get_singleton()->shutdown();
 	}
 #endif
+	// Later surfaces (a window opened after this) must not call Streamline's vkCreateWin32SurfaceKHR, which went with
+	// its DLL. Surfaces it made stay valid: they are ordinary surfaces, destroyed through the loader.
+	context_driver->streamline_surfaces_reset();
+	streamline_main_surface = 0;
 	// The swapchain handles Streamline's proxies returned are the real ones: the loader's functions take over.
 	if (swapchain_functions_hooked) {
 		device_functions.CreateSwapchainKHR = original_create_swapchain;

@@ -2,7 +2,6 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
-#include "core/io/file_access.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "core/string/print_string.h"
@@ -27,6 +26,8 @@
 #ifdef WINDOWS_ENABLED
 // Defines sl::security::verifyEmbeddedSignature (header-only, include in exactly one file).
 #include <sl_security.h>
+
+#include "platform/windows/vendor_dll_windows.h"
 #endif
 
 #include <cstring>
@@ -130,30 +131,31 @@ static bool _has_nvidia_adapter() {
 }
 #endif
 
+#ifdef WINDOWS_ENABLED
+// NVIDIA's own check of its embedded signature. It reads the file by path; the caller holds it open without write
+// sharing meanwhile, so the bytes checked are the bytes loaded.
+static bool _is_signed_by_nvidia(const wchar_t *p_path, HANDLE) {
+	return sl::security::verifyEmbeddedSignature(p_path);
+}
+#endif
+
 bool StreamlineManager::_load_interposer_dll() {
 	if (interposer_module != nullptr) {
 		return true;
 	}
 #ifdef WINDOWS_ENABLED
-	// Only ever load the copy next to the executable (never the current directory or PATH),
-	// and only when it carries NVIDIA's signature.
-	const String exe_dir = OS::get_singleton()->get_executable_path().get_base_dir();
-	if (exe_dir.is_empty()) {
-		return false;
-	}
-	const String dll_path = exe_dir.path_join("sl.interposer.dll").replace_char('/', '\\');
-	if (!FileAccess::exists(dll_path)) {
-		print_verbose("Streamline: sl.interposer.dll not found next to the executable; DLSS and Reflex are off.");
-		return false;
-	}
-	const Char16String wpath = dll_path.utf16();
-	if (!sl::security::verifyEmbeddedSignature((const wchar_t *)wpath.get_data())) {
-		WARN_PRINT("Streamline: sl.interposer.dll is not signed by NVIDIA; DLSS and Reflex are off.");
-		return false;
-	}
-	HMODULE mod = LoadLibraryExW((LPCWSTR)wpath.get_data(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+	// Only ever the copy next to the executable (never the current directory or PATH), and only when it carries
+	// NVIDIA's embedded signature (NVIDIA's own check; the file stays locked from the check until it is loaded).
+	VendorDLL::Status status;
+	HMODULE mod = VendorDLL::load_next_to_executable("sl.interposer.dll", _is_signed_by_nvidia, status);
 	if (mod == nullptr) {
-		print_verbose("Streamline: sl.interposer.dll could not be loaded; DLSS and Reflex are off.");
+		if (status == VendorDLL::STATUS_NOT_FOUND) {
+			print_verbose("Streamline: sl.interposer.dll not found next to the executable; DLSS and Reflex are off.");
+		} else if (status == VendorDLL::STATUS_UNTRUSTED) {
+			WARN_PRINT("Streamline: sl.interposer.dll is not signed by NVIDIA; DLSS and Reflex are off.");
+		} else {
+			print_verbose("Streamline: sl.interposer.dll could not be loaded; DLSS and Reflex are off.");
+		}
 		return false;
 	}
 
@@ -382,8 +384,8 @@ bool StreamlineManager::pre_vulkan_init() {
 	ProjectSettings *ps = ProjectSettings::get_singleton();
 	if (ps != nullptr) {
 		if (ps->has_setting("rendering/anti_aliasing/reflex_mode")) {
+			// Sent by the render thread at its first frame (begin_render_frame).
 			user_reflex_mode.store(CLAMP(int(ps->get_setting("rendering/anti_aliasing/reflex_mode")), 0, 2));
-			active_reflex_mode.store(user_reflex_mode.load());
 		}
 		if (ps->has_setting("rendering/scaling_3d/dlss_preset")) {
 			dlss_preset.store(CLAMP(int(ps->get_setting("rendering/scaling_3d/dlss_preset")), 0, 2));
@@ -500,9 +502,8 @@ bool StreamlineManager::post_vulkan_device_init(void *p_vk_instance, void *p_vk_
 	}
 
 	vulkan_bound = true;
-	if (reflex_supported && active_reflex_mode.load() > 0) {
-		_send_reflex_options(active_reflex_mode.load());
-	}
+	// Reflex options are sent by the render thread at its first frame (begin_render_frame), like every later change.
+	fg_idle_frames = FG_IDLE_FRAMES + 1;
 
 	print_verbose(vformat("Streamline: Vulkan device bound. DLSS/DLAA: %s, Reflex: %s, frame generation: %s.", dlss_supported ? "YES" : "NO", reflex_supported ? "YES" : "NO",
 			dlss_g_supported ? vformat("YES (up to %dx)", int(dlss_g_max_frames) + 1) : (dlss_g_requested ? String("NO") : String("not loaded"))));
@@ -528,17 +529,25 @@ void StreamlineManager::_send_reflex_options(int p_mode) {
 }
 
 void StreamlineManager::_update_reflex() {
-	// Frame generation needs Reflex on while it runs; the game's own choice comes back when it stops.
-	const int mode = fg_requested.load() > 0 ? MAX(user_reflex_mode.load(), 1) : user_reflex_mode.load();
-	if (active_reflex_mode.exchange(mode) == mode) {
+	// Render thread only, so Reflex is configured from one thread. DLSS-G needs Reflex on while it is loaded (NVIDIA's
+	// requirement); the game's own choice comes back once it is unloaded.
+	if (!is_reflex_supported()) {
+		return;
+	}
+	const int user_mode = user_reflex_mode.load();
+	const int mode = fg_loaded && dlss_g_supported ? MAX(user_mode, 1) : user_mode;
+	if (mode == reflex_mode_sent) {
 		return;
 	}
 	_send_reflex_options(mode);
+	reflex_mode_sent = mode;
+	// The main thread's next begin_frame() takes it up (sleep and simulation markers), and hands it back with that
+	// frame's token for the render markers.
+	active_reflex_mode.store(mode);
 }
 
 void StreamlineManager::apply_reflex_mode(int p_mode) {
 	user_reflex_mode.store(CLAMP(p_mode, 0, 2));
-	_update_reflex();
 }
 
 int StreamlineManager::set_frame_generation(int p_multiplier) {
@@ -547,12 +556,12 @@ int StreamlineManager::set_frame_generation(int p_multiplier) {
 		mode = MIN(p_multiplier, int(dlss_g_max_frames) + 1);
 	}
 	fg_requested.store(mode);
-	_update_reflex();
 	return mode;
 }
 
 void StreamlineManager::_apply_frame_generation(uint32_t p_viewport_id, int p_mode) {
-	// Render thread. Off frees DLSS-G's resources (no eRetainResourcesWhenOff), so off costs nothing but the loaded plugin.
+	// Render thread. Off frees DLSS-G's resources (no eRetainResourcesWhenOff); DLSS-G itself is unloaded separately, at
+	// the next re-creation of the main swapchain, once no DLSS view has wanted it for a few frames.
 	if (fn_slDLSSGSetOptions == nullptr || p_viewport_id == UINT32_MAX) {
 		return;
 	}
@@ -568,13 +577,28 @@ void StreamlineManager::_apply_frame_generation(uint32_t p_viewport_id, int p_mo
 	if (p_mode == 0) {
 		fg_last_status.store(-1);
 	} else {
-		fg_frames_without_dlss = 0;
 		fg_state_poll = 0;
 	}
 }
 
+void StreamlineManager::_stop_frame_generation() {
+	if (fg_applied > 0) {
+		_apply_frame_generation(fg_viewport_id, 0);
+		fg_applied = 0;
+	}
+}
+
+void StreamlineManager::_disable_frame_generation() {
+	// Render thread: DLSS-G could not be loaded or unloaded. Frame generation stays off for the rest of the run, so the
+	// driver is never asked again to re-create the swapchain for it (that would stall and re-make it every frame).
+	_stop_frame_generation();
+	dlss_g_supported = false;
+	fg_requested.store(0);
+	fg_swap_action = FG_SWAP_NONE;
+}
+
 bool StreamlineManager::take_swapchain_rebuild() {
-	if (fg_swap_action != 0 && !fg_rebuild_signaled) {
+	if (fg_swap_action != FG_SWAP_NONE && !fg_rebuild_signaled) {
 		fg_rebuild_signaled = true;
 		return true;
 	}
@@ -582,8 +606,8 @@ bool StreamlineManager::take_swapchain_rebuild() {
 }
 
 void StreamlineManager::swapchain_before_create() {
-	if (fg_swap_action != 0 && fn_slSetFeatureLoaded != nullptr) {
-		const bool load = fg_swap_action == 1;
+	if (fg_swap_action != FG_SWAP_NONE && fn_slSetFeatureLoaded != nullptr) {
+		const bool load = fg_swap_action == FG_SWAP_LOAD;
 		const sl::Result res = reinterpret_cast<PFun_slSetFeatureLoaded *>(fn_slSetFeatureLoaded)(sl::kFeatureDLSS_G, load);
 		if (res == sl::Result::eOk) {
 			fg_loaded = load;
@@ -594,23 +618,17 @@ void StreamlineManager::swapchain_before_create() {
 			}
 			print_verbose(vformat("Streamline: frame generation %s.", load ? "loaded" : "unloaded"));
 		} else {
-			WARN_PRINT_ONCE(vformat("Streamline: could not %s frame generation (code %d).", load ? "load" : "unload", int(res)));
-			if (load) {
-				fg_requested.store(0); // Don't retry every frame.
-				_update_reflex();
-			}
+			WARN_PRINT_ONCE(vformat("Streamline: could not %s frame generation (code %d); it stays off.", load ? "load" : "unload", int(res)));
+			_disable_frame_generation();
 		}
 	}
-	fg_swap_action = 0;
+	fg_swap_action = FG_SWAP_NONE;
 	fg_rebuild_signaled = false;
 }
 
 void StreamlineManager::swapchain_recreating() {
 	// NVIDIA: frame generation must be off while the swapchain changes; the next DLSS frame turns it back on.
-	if (fg_applied > 0) {
-		_apply_frame_generation(fg_viewport_id, 0);
-		fg_applied = 0;
-	}
+	_stop_frame_generation();
 }
 
 void StreamlineManager::_set_marker(int p_marker, void *p_token) {
@@ -645,16 +663,25 @@ void StreamlineManager::_set_marker(int p_marker, void *p_token) {
 
 void StreamlineManager::begin_frame() {
 	reflex_frame_started = false;
+	main_frame_slot = nullptr;
+	main_sl_token = nullptr;
 	if (!is_available()) {
 		return;
 	}
 	uint32_t index = ++main_frame_index & 0x7FFFFFFFu;
 	sl::FrameToken *token = nullptr;
-	if (reinterpret_cast<PFun_slGetNewFrameToken *>(fn_slGetNewFrameToken)(token, &index) != sl::Result::eOk) {
-		token = nullptr;
+	if (reinterpret_cast<PFun_slGetNewFrameToken *>(fn_slGetNewFrameToken)(token, &index) != sl::Result::eOk || token == nullptr) {
+		return;
 	}
-	main_frame_token = token;
-	if (token != nullptr && is_reflex_supported() && active_reflex_mode.load() > 0) {
+	// One Reflex decision for the whole frame, read once: the render thread gets it with the token, so a change
+	// half-way through never sends simulation markers without render markers or the other way round.
+	const int reflex_mode = active_reflex_mode.load();
+	FrameSlot &slot = frame_slots[index % FRAME_SLOTS];
+	slot.token.store(token);
+	slot.reflex_mode.store(reflex_mode);
+	main_frame_slot = &slot;
+	main_sl_token = token;
+	if (reflex_mode > 0) {
 		reinterpret_cast<PFun_slReflexSleep *>(fn_slReflexSleep)(*token);
 		_set_marker(MARKER_SIMULATION_START, token);
 		reflex_frame_started = true;
@@ -663,43 +690,52 @@ void StreamlineManager::begin_frame() {
 
 void StreamlineManager::end_simulation() {
 	if (reflex_frame_started) {
-		_set_marker(MARKER_SIMULATION_END, main_frame_token);
+		_set_marker(MARKER_SIMULATION_END, main_sl_token);
 	}
 }
 
 void StreamlineManager::begin_render_frame(void *p_frame_token) {
+	// Reflex options follow the game's setting and whether DLSS-G is loaded; they take effect from the main thread's
+	// next frame on (that frame's begin_frame() reads what is sent here).
+	_update_reflex();
+
+	fg_evaluated_this_frame = false;
+	fg_target_id = fg_best_id;
+	fg_best_id = UINT32_MAX;
+	fg_best_priority = 0;
 	if (dlss_g_supported) {
-		// Frame generation is wanted while the game asks for it and a DLSS view draws; DLSS-G is loaded only then.
-		if (dlss_frames_idle < 1000) {
-			dlss_frames_idle++;
+		// Frame generation is wanted while the game asks for it and a DLSS view that may carry it draws; DLSS-G is
+		// loaded only then. With no such frame for a few frames (another upscaler, a screen without 3D) it stops and
+		// is unloaded, and it comes back with DLSS.
+		if (fg_idle_frames <= FG_IDLE_FRAMES) {
+			fg_idle_frames++;
 		}
-		const bool want_loaded = fg_requested.load() > 0 && dlss_frames_idle <= 3;
-		if (!want_loaded && fg_applied > 0) {
-			_apply_frame_generation(fg_viewport_id, 0);
-			fg_applied = 0;
+		const bool want_loaded = fg_requested.load() > 0 && fg_idle_frames <= FG_IDLE_FRAMES;
+		if (!want_loaded) {
+			_stop_frame_generation();
 		}
-		fg_swap_action = want_loaded == fg_loaded ? 0 : (want_loaded ? 1 : 2);
-	}
-	if (fg_applied > 0) {
-		// Frame generation follows the DLSS view: with no DLSS for a few frames (another upscaler, a screen without
-		// 3D) or the game turning it off, it stops.
-		if (fg_requested.load() == 0 || ++fg_frames_without_dlss > 3) {
-			_apply_frame_generation(fg_viewport_id, 0);
-			fg_applied = 0;
-		} else if (fn_slDLSSGGetState != nullptr && (fg_state_poll++ % 30) == 0) {
+		fg_swap_action = want_loaded == fg_loaded ? FG_SWAP_NONE : (want_loaded ? FG_SWAP_LOAD : FG_SWAP_UNLOAD);
+		if (fg_applied > 0 && fn_slDLSSGGetState != nullptr && (fg_state_poll++ % 30) == 0) {
 			sl::DLSSGState state{};
 			if (reinterpret_cast<PFun_slDLSSGGetState *>(fn_slDLSSGGetState)(sl::ViewportHandle(fg_viewport_id), state, nullptr) == sl::Result::eOk) {
 				fg_last_status.store(int(state.status));
 			}
 		}
 	}
-	render_frame_token = p_frame_token;
+
+	// The main thread's token and Reflex decision for this frame. Without them (a draw outside Main::iteration()),
+	// a token of our own is made on demand by get_render_frame_token().
+	render_frame_token = nullptr;
+	render_reflex_mode = reflex_mode_sent;
 	if (p_frame_token != nullptr) {
+		const FrameSlot *slot = static_cast<const FrameSlot *>(p_frame_token);
+		void *token = slot->token.load();
 		// A second draw with the same main-thread frame (RenderingServer.force_draw() between two
 		// iterations) needs a token of its own: Streamline allows one set of constants per frame.
-		const uint32_t index = uint32_t(*static_cast<sl::FrameToken *>(p_frame_token));
-		if (index == last_adopted_frame_index) {
-			render_frame_token = nullptr;
+		const uint32_t index = token != nullptr ? uint32_t(*static_cast<sl::FrameToken *>(token)) : UINT32_MAX;
+		if (token != nullptr && index != last_adopted_frame_index) {
+			render_frame_token = token;
+			render_reflex_mode = slot->reflex_mode.load();
 		}
 		last_adopted_frame_index = index;
 	}
@@ -708,20 +744,13 @@ void StreamlineManager::begin_render_frame(void *p_frame_token) {
 		return;
 	}
 	const uint64_t frame = RD::get_singleton() ? RD::get_singleton()->get_frames_drawn() : UINT64_MAX;
-	LocalVector<uint32_t> ready;
-	{
-		MutexLock lock(pending_free_mutex);
-		for (uint32_t i = 0; i < pending_frees.size();) {
-			if (frame == UINT64_MAX || frame >= pending_frees[i].frame + DEFERRED_FREE_FRAMES) {
-				ready.push_back(pending_frees[i].viewport_id);
-				pending_frees.remove_at_unordered(i);
-			} else {
-				i++;
-			}
+	for (uint32_t i = 0; i < pending_frees.size();) {
+		if (frame == UINT64_MAX || frame >= pending_frees[i].frame + DEFERRED_FREE_FRAMES) {
+			_free_viewport_now(pending_frees[i].viewport_id);
+			pending_frees.remove_at_unordered(i);
+		} else {
+			i++;
 		}
-	}
-	for (uint32_t id : ready) {
-		_free_viewport_now(id);
 	}
 }
 
@@ -744,7 +773,9 @@ void *StreamlineManager::get_render_frame_token() {
 }
 
 void StreamlineManager::render_marker(int p_marker) {
-	if (is_reflex_supported() && active_reflex_mode.load() > 0) {
+	// This frame's Reflex decision, taken once in begin_render_frame(): all of a frame's markers or none. It is only
+	// ever above 0 while Reflex is supported (the render thread sent it), so no other check is needed.
+	if (render_reflex_mode > 0) {
 		_set_marker(p_marker, render_frame_token);
 	}
 }
@@ -892,28 +923,31 @@ bool StreamlineManager::evaluate_dlss(const DLSSDispatchParams &p_params) {
 		ok = reinterpret_cast<PFun_slDLSSSetOptions *>(fn_slDLSSSetOptions)(viewport, dlss_opts) == sl::Result::eOk;
 	}
 
-	// Frame generation rides on one DLSS view: the constants above are the ones it uses at present.
+	// Frame generation rides on one DLSS view: the highest-priority candidate drawn in the last frame (see
+	// DLSSDispatchParams::frame_generation_priority); its constants above are the ones it uses at present. Choosing
+	// from last frame's candidates means a smaller view drawn first (SubViewports render before the root) never takes
+	// it from the main one. On the very first frame, before any choice exists, the first candidate takes it.
 	bool fg_on = false;
-	if (ok) {
-		dlss_frames_idle = 0;
-	}
-	if (ok && dlss_g_supported && fg_loaded) {
-		const int want = fg_requested.load();
-		const bool other_view_has_it = fg_applied > 0 && fg_viewport_id != p_params.viewport_id;
-		if (other_view_has_it && fg_frames_without_dlss > 1) {
-			// The view it was on is gone (re-created on a resize) or not drawn: move it here.
-			_apply_frame_generation(fg_viewport_id, 0);
-			fg_applied = 0;
+	if (ok && p_params.frame_generation_priority > 0 && dlss_g_supported) {
+		fg_idle_frames = 0;
+		if (p_params.frame_generation_priority > fg_best_priority) {
+			fg_best_priority = p_params.frame_generation_priority;
+			fg_best_id = p_params.viewport_id;
 		}
-		if (!(fg_applied > 0 && fg_viewport_id != p_params.viewport_id)) {
+		const bool chosen = fg_target_id == UINT32_MAX ? !fg_evaluated_this_frame : fg_target_id == p_params.viewport_id;
+		if (fg_loaded && chosen) {
+			if (fg_applied > 0 && fg_viewport_id != p_params.viewport_id) {
+				_stop_frame_generation(); // Moving from another view.
+			}
+			const int want = fg_requested.load();
 			if (want != fg_applied) {
 				_apply_frame_generation(p_params.viewport_id, want);
 				fg_applied = want;
 			}
 			if (fg_applied > 0) {
 				fg_viewport_id = p_params.viewport_id;
+				fg_evaluated_this_frame = true;
 				fg_on = true;
-				fg_frames_without_dlss = 0;
 			}
 		}
 	}
@@ -949,7 +983,6 @@ bool StreamlineManager::evaluate_dlss(const DLSSDispatchParams &p_params) {
 	}
 
 	if (ok) {
-		MutexLock lock(pending_free_mutex);
 		used_viewports.insert(p_params.viewport_id);
 	} else {
 		_record_fallback_blit(p_params);
@@ -958,7 +991,11 @@ bool StreamlineManager::evaluate_dlss(const DLSSDispatchParams &p_params) {
 }
 
 void StreamlineManager::queue_free_viewport(uint32_t p_viewport_id) {
-	MutexLock lock(pending_free_mutex);
+	// Frame generation on a freed view stops now, so the next DLSS frame takes it over at once instead of leaving it
+	// on a dead viewport until the idle counter runs out.
+	if (fg_viewport_id == p_viewport_id) {
+		_stop_frame_generation();
+	}
 	if (!used_viewports.has(p_viewport_id)) {
 		return;
 	}
@@ -969,10 +1006,7 @@ void StreamlineManager::queue_free_viewport(uint32_t p_viewport_id) {
 }
 
 void StreamlineManager::_free_viewport_now(uint32_t p_viewport_id) {
-	{
-		MutexLock lock(pending_free_mutex);
-		used_viewports.erase(p_viewport_id);
-	}
+	used_viewports.erase(p_viewport_id);
 	if (is_dlss_supported()) {
 		reinterpret_cast<PFun_slFreeResources *>(fn_slFreeResources)(sl::kFeatureDLSS, sl::ViewportHandle(p_viewport_id));
 	}
@@ -984,27 +1018,19 @@ void StreamlineManager::shutdown() {
 		if (vk_device != nullptr && fn_vkDeviceWaitIdle != nullptr) {
 			reinterpret_cast<PFN_vkDeviceWaitIdle>(fn_vkDeviceWaitIdle)(static_cast<VkDevice>(vk_device));
 		}
-		if (vulkan_bound && fg_applied > 0) {
-			_apply_frame_generation(fg_viewport_id, 0);
-			fg_applied = 0;
+		if (vulkan_bound) {
+			_stop_frame_generation();
 		}
-		if (vulkan_bound && reflex_supported && active_reflex_mode.load() > 0) {
+		if (vulkan_bound && reflex_supported && reflex_mode_sent > 0) {
 			_send_reflex_options(0);
 		}
 		if (vulkan_bound && dlss_supported) {
-			LocalVector<uint32_t> ids;
-			{
-				MutexLock lock(pending_free_mutex);
-				for (uint32_t id : used_viewports) {
-					ids.push_back(id);
-				}
-				used_viewports.clear();
-				pending_frees.clear();
-			}
-			for (uint32_t id : ids) {
+			for (uint32_t id : used_viewports) {
 				reinterpret_cast<PFun_slFreeResources *>(fn_slFreeResources)(sl::kFeatureDLSS, sl::ViewportHandle(id));
 			}
 		}
+		used_viewports.clear();
+		pending_frees.clear();
 		reinterpret_cast<PFun_slShutdown *>(fn_slShutdown)();
 		print_verbose("Streamline: shut down.");
 	}
@@ -1015,17 +1041,21 @@ void StreamlineManager::shutdown() {
 	pcl_supported = false;
 	dlss_g_supported = false;
 	fg_loaded = false;
-	fg_swap_action = 0;
+	fg_swap_action = FG_SWAP_NONE;
 	fg_rebuild_signaled = false;
-	dlss_frames_idle = 1000;
+	fg_idle_frames = FG_IDLE_FRAMES + 1;
 	fg_applied = 0;
 	fg_viewport_id = UINT32_MAX;
 	fg_last_status.store(-1);
+	reflex_mode_sent = 0;
+	active_reflex_mode.store(0);
+	render_reflex_mode = 0;
 	vk_device = nullptr;
 	fn_vkDeviceWaitIdle = nullptr;
 	fn_vkCmdPipelineBarrier = nullptr;
 	fn_vkCmdBlitImage = nullptr;
-	main_frame_token = nullptr;
+	main_frame_slot = nullptr;
+	main_sl_token = nullptr;
 	render_frame_token = nullptr;
 	_unload_interposer_dll();
 }

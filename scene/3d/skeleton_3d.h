@@ -49,6 +49,9 @@ class SkinReference : public RefCounted {
 	uint64_t skeleton_version = 0;
 	Vector<uint32_t> skin_bone_indices;
 	uint32_t *skin_bone_indices_ptrs = nullptr;
+	// Concept Engine: this skin's bone transforms for RenderingServer::skeleton_set_transforms, kept between
+	// updates so a steady skeleton allocates nothing (unless the render thread still holds last frame's copy).
+	Vector<float> bone_transforms;
 
 protected:
 	static void _bind_methods();
@@ -286,6 +289,8 @@ public:
 	void set_bone_pose_position(int p_bone, const Vector3 &p_position);
 	void set_bone_pose_rotation(int p_bone, const Quaternion &p_rotation);
 	void set_bone_pose_scale(int p_bone, const Vector3 &p_scale);
+	// Concept Engine: every bone's pose in one call (doc: Skeleton3D.xml).
+	void set_bone_poses(const PackedVector3Array &p_positions, const PackedVector4Array &p_rotations = PackedVector4Array(), const PackedVector3Array &p_scales = PackedVector3Array());
 
 	void set_bone_skin_scale(int p_bone, const Vector3 &p_skin_scale);
 	Vector3 get_bone_skin_scale(int p_bone) const;

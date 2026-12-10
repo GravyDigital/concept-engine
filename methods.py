@@ -118,6 +118,38 @@ def disable_warnings(self):
         self["WARNLEVEL"] = "-w"
 
 
+# Concept Engine: the instruction-set flags SConstruct adds for x86_64_avx2=yes (see its "x86 CPU instruction sets").
+X86_64_AVX2_FLAGS = ["/arch:AVX2", "-mavx2", "-mfma", "-mbmi", "-mbmi2", "-mf16c", "-mlzcnt", "-mmovbe"]
+
+
+def use_baseline_isa(self, level="sse4.2", strip_lto=False):
+    """Concept Engine: build this environment's files for an older x86_64 baseline than the engine's.
+
+    level "sse4.2": the stock Godot baseline (/d2archSSE42 or -msse4.2), for thirdparty code that can't take AVX2.
+    level "x86-64": plain x86_64 with no SSE4.2 either, for code that runs before the startup CPU check.
+    strip_lto: also build it outside LTO, so link-time code generation can't recompile it with the global flags.
+
+    Only for files that include no engine headers (thirdparty code, the CPU check): mixing instruction sets
+    across engine code breaks the One Definition Rule for inline header code (AGENTS.md).
+    """
+    # 'self' is the environment
+    remove = list(X86_64_AVX2_FLAGS)
+    if level == "x86-64":
+        remove += ["/d2archSSE42", "-msse4.2", "-mpopcnt"]
+    elif level != "sse4.2":
+        raise ValueError(f'use_baseline_isa: unknown level "{level}"')
+    if strip_lto:
+        remove += ["/GL", "-flto", "-flto=thin"]
+    for flag in remove:
+        while flag in self["CCFLAGS"]:
+            self["CCFLAGS"].remove(flag)
+    if level == "sse4.2":
+        if self.msvc and not using_clang(self):
+            self.AppendUnique(CCFLAGS=["/d2archSSE42"])
+        else:
+            self.AppendUnique(CCFLAGS=["-msse4.2"])
+
+
 def force_optimization_on_debug(self):
     # 'self' is the environment
     if self["target"] == "template_release":

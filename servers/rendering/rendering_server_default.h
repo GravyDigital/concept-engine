@@ -481,6 +481,7 @@ public:
 	FUNC3(skeleton_bone_set_transform_2d, RID, int, const Transform2D &)
 	FUNC2RC(Transform2D, skeleton_bone_get_transform_2d, RID, int)
 	FUNC2(skeleton_set_base_transform_2d, RID, const Transform2D &)
+	FUNC2(skeleton_set_transforms, RID, const Vector<float> &) // Concept Engine: one queued command for every bone.
 
 	/* Light API */
 #undef ServerName
@@ -970,6 +971,19 @@ public:
 	FUNC2(instance_set_visibility_parent, RID, RID)
 
 	FUNC2(instance_set_ignore_culling, RID, bool)
+
+	// Concept Engine: shadow_max_distance and visibility feedback. The setters are queued as usual. The
+	// getters are deliberately not FUNCs: a FUNC*R getter syncs the render thread, and these are meant to
+	// be polled every frame. RendererSceneCull makes them safe to call from any thread (a mutex-guarded
+	// side table of atomics the culler writes), so they go straight to it.
+	FUNC2(instance_geometry_set_shadow_max_distance, RID, float)
+	FUNC2(instance_set_visibility_feedback, RID, bool)
+	virtual int64_t instance_get_last_visible_frame(RID p_instance) const override {
+		return RSG::scene ? RSG::scene->instance_get_last_visible_frame(p_instance) : -1;
+	}
+	virtual int64_t get_last_cull_frame() const override {
+		return RSG::scene ? RSG::scene->get_last_cull_frame() : -1;
+	}
 
 	// don't use these in a game!
 	FUNC2RC(Vector<ObjectID>, instances_cull_aabb, const AABB &, RID)

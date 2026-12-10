@@ -81,13 +81,7 @@ if env["builtin_embree"]:
     # Embree picks its AVX2 kernels from __AVX2__, and Godot does not ship those sources: keep Embree on
     # the stock SSE4.2 baseline when the engine is built with x86_64_avx2.
     if env.get("x86_64_avx2", False):
-        for flag in ["/arch:AVX2", "-mavx2", "-mfma", "-mbmi", "-mbmi2", "-mf16c", "-mlzcnt", "-mmovbe"]:
-            while flag in env_thirdparty["CCFLAGS"]:
-                env_thirdparty["CCFLAGS"].remove(flag)
-        if env.msvc and not env.get("use_llvm", False):
-            env_thirdparty.Append(CCFLAGS=["/d2archSSE42"])
-        else:
-            env_thirdparty.Append(CCFLAGS=["-msse4.2"])
+        env_thirdparty.use_baseline_isa("sse4.2")
     env_thirdparty.add_source_files(thirdparty_obj, thirdparty_sources)
 
     # Set x86 CPU instruction sets to use when building Embree's own intrinsics.

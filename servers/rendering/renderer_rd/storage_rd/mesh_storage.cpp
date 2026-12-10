@@ -2459,6 +2459,24 @@ void MeshStorage::skeleton_bone_set_transform(RID p_skeleton, int p_bone, const 
 	_skeleton_make_dirty(skeleton);
 }
 
+// Concept Engine: the whole skeleton in one call. The caller's floats are already in the layout
+// skeleton_bone_set_transform writes, so this is one copy and one dirty mark, exactly what a
+// skeleton_bone_set_transform per bone leaves behind.
+void MeshStorage::skeleton_set_transforms(RID p_skeleton, const Vector<float> &p_transforms) {
+	Skeleton *skeleton = skeleton_owner.get_or_null(p_skeleton);
+
+	ERR_FAIL_NULL(skeleton);
+	ERR_FAIL_COND(skeleton->use_2d);
+	ERR_FAIL_COND_MSG(p_transforms.size() != skeleton->size * 12, "The array must hold exactly 12 floats per bone of the skeleton (see skeleton_allocate_data).");
+	if (skeleton->size == 0) {
+		return;
+	}
+
+	memcpy(skeleton->data.ptr(), p_transforms.ptr(), skeleton->size * 12 * sizeof(float));
+
+	_skeleton_make_dirty(skeleton);
+}
+
 Transform3D MeshStorage::skeleton_bone_get_transform(RID p_skeleton, int p_bone) const {
 	Skeleton *skeleton = skeleton_owner.get_or_null(p_skeleton);
 

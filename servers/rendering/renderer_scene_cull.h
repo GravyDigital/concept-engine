@@ -32,7 +32,9 @@
 
 #include "core/math/dynamic_bvh.h"
 #include "core/math/transform_interpolator.h"
+#include "core/os/mutex.h" // Concept Engine: visibility feedback.
 #include "core/templates/bin_sorted_array.h"
+#include "core/templates/hash_map.h" // Concept Engine: visibility feedback.
 #include "core/templates/local_vector.h"
 #include "core/templates/paged_allocator.h"
 #include "core/templates/paged_array.h"
@@ -46,6 +48,8 @@
 #include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/rendering_server_types.h"
 #include "servers/rendering/storage/utilities.h"
+
+#include <atomic> // Concept Engine: visibility feedback.
 
 class RenderingLightCuller;
 
@@ -283,6 +287,9 @@ public:
 			FLAG_VISIBILITY_DEPENDENCY_FADE_CHILDREN = (1 << 22),
 			FLAG_GEOM_PROJECTOR_SOFTSHADOW_DIRTY = (1 << 23),
 			FLAG_IGNORE_ALL_CULLING = (1 << 24),
+			// Concept Engine: opt-in per instance, so an instance that never sets them pays one bit test.
+			FLAG_SHADOW_MAX_DISTANCE = (1 << 25), // Instance::shadow_max_distance > 0.
+			FLAG_VISIBILITY_FEEDBACK = (1 << 26), // Instance::visibility_feedback is set.
 		};
 
 		uint32_t flags = 0;
@@ -406,6 +413,22 @@ public:
 		virtual ~InstanceBaseData() {}
 	};
 
+	/* VISIBILITY FEEDBACK (Concept Engine) */
+
+	// One per instance that opted in with instance_set_visibility_feedback. The culler (render thread,
+	// or its worker threads) writes `frame`; the main thread reads it through
+	// visibility_feedback_map under visibility_feedback_mutex, never through the Instance, so it never
+	// touches render-thread data. Created, freed and unregistered only on the render thread, outside
+	// culling, and only freed after it left the map, so a reader can't see a freed one.
+	struct VisibilityFeedback {
+		std::atomic<int64_t> frame{ -1 };
+	};
+	HashMap<RID, VisibilityFeedback *> visibility_feedback_map;
+	mutable BinaryMutex visibility_feedback_mutex;
+	// Frame number of the latest camera cull (reflection probes excluded), for "visible in the last N frames".
+	std::atomic<int64_t> last_cull_frame{ -1 };
+	void _visibility_feedback_release(Instance *p_instance);
+
 	struct Instance {
 		RSE::InstanceType base_type;
 		RID base;
@@ -436,6 +459,12 @@ public:
 		bool baked_light : 1; // This flag is only to know if it actually did use baked light.
 		bool dynamic_gi : 1; // Same as above for dynamic objects.
 		bool redraw_if_visible : 1;
+
+		// Concept Engine: 0 = no limit (stock). Kept next to layer_mask and visible, which the omni/spot
+		// shadow loops already read, so the extra test there reads memory that is most likely cached.
+		float shadow_max_distance = 0.0f;
+		// Concept Engine: non-null only while visibility feedback is on (see VisibilityFeedback).
+		VisibilityFeedback *visibility_feedback = nullptr;
 
 		Instance *lightmap = nullptr;
 		Rect2 lightmap_uv_scale;
@@ -618,6 +647,17 @@ public:
 			memdelete(custom_aabb);
 		}
 	};
+
+	// Concept Engine: shadow_max_distance. Measured from the camera the scene is rendered with to the
+	// instance's AABB centre, the same point visibility ranges use. 0 (the default) never culls, so
+	// for an instance that didn't set one this is a single compare.
+	_FORCE_INLINE_ static bool _instance_beyond_shadow_distance(const Instance *p_instance, const Vector3 &p_camera_position) {
+		const real_t max_distance = p_instance->shadow_max_distance;
+		if (max_distance <= 0.0f) {
+			return false;
+		}
+		return p_instance->transformed_aabb.get_center().distance_squared_to(p_camera_position) > max_distance * max_distance;
+	}
 
 	mutable SelfList<Instance>::List _instance_update_list;
 	void _instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies = false) const;
@@ -1049,6 +1089,12 @@ public:
 	virtual void instance_set_visibility_parent(RID p_instance, RID p_parent_instance);
 
 	virtual void instance_set_ignore_culling(RID p_instance, bool p_enabled);
+
+	// Concept Engine: see RenderingMethod and the VISIBILITY FEEDBACK block above.
+	virtual void instance_geometry_set_shadow_max_distance(RID p_instance, float p_distance) override;
+	virtual void instance_set_visibility_feedback(RID p_instance, bool p_enabled) override;
+	virtual int64_t instance_get_last_visible_frame(RID p_instance) const override;
+	virtual int64_t get_last_cull_frame() const override;
 
 	bool _update_instance_visibility_depth(Instance *p_instance);
 	void _update_instance_visibility_dependencies(Instance *p_instance) const;

@@ -27,13 +27,7 @@ env_thirdparty.disable_warnings()
 # Godot's copy of etcpak drops the tables its AVX2 code paths need, so keep it on the stock baseline
 # when the engine is built with x86_64_avx2 (editor-only texture compression, not game code).
 if env.get("x86_64_avx2", False):
-    for flag in ["/arch:AVX2", "-mavx2", "-mfma", "-mbmi", "-mbmi2", "-mf16c", "-mlzcnt", "-mmovbe"]:
-        while flag in env_thirdparty["CCFLAGS"]:
-            env_thirdparty["CCFLAGS"].remove(flag)
-    if env.msvc and "-mavx2" not in env["CCFLAGS"]:
-        env_thirdparty.Append(CCFLAGS=["/d2archSSE42"])
-    else:
-        env_thirdparty.Append(CCFLAGS=["-msse4.2"])
+    env_thirdparty.use_baseline_isa("sse4.2")
 env_thirdparty.add_source_files(thirdparty_obj, thirdparty_sources)
 env.modules_sources += thirdparty_obj
 

@@ -1,0 +1,175 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VertexAnimationBaker" inherits="RefCounted" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		Bakes skinned mesh poses into vertex animation textures, so large crowds can be drawn with [MultiMesh]. Concept Engine only.
+	</brief_description>
+	<description>
+		[i]Concept Engine addition, not in stock Godot.[/i] A skinned [MeshInstance3D] costs one compute skinning dispatch per surface every frame and is never auto-instanced, so the GPU time grows with every animated character. For distant characters, [VertexAnimationBaker] skins the mesh on the CPU once (at load time) for a list of poses and stores the resulting vertex positions (and optionally normals and tangents) in float textures. A generated spatial shader then replays those poses on a [MultiMesh]: one instanced draw per surface for any number of characters, with no [Skeleton3D] and no compute skinning.
+		All methods are static; there is no need to create an instance.
+		[b]Pose layout:[/b] a pose is the global pose ([method Skeleton3D.get_bone_global_pose]) of every bone, 12 floats per bone, as a row-major 3×4 matrix: [code]basis.x.x, basis.y.x, basis.z.x, origin.x, basis.x.y, basis.y.y, basis.z.y, origin.y, basis.x.z, basis.y.z, basis.z.z, origin.z[/code] (the same layout as [member MultiMesh.buffer]). Several poses are simply concatenated. [method capture_skeleton_pose] writes a skeleton's current pose in this layout.
+		[b]Texture layout:[/b] all surfaces of the mesh share one texture. Their vertices are concatenated in surface order; [code]surface_vertex_offsets[/code] gives the first vertex of each surface. A frame takes [code]rows_per_frame[/code] rows of [code]texture_width[/code] texels, so vertex [code]v[/code] of frame [code]f[/code] is at texel [code](v % texture_width, f * rows_per_frame + v / texture_width)[/code]. Positions are in the mesh's local space (the same space GPU skinning produces), with [code]w = 1[/code]. Normals use [code]xyz[/code]; tangents use [code]xyz[/code] and the binormal sign in [code]w[/code]. Normals and tangents are always stored as half floats. Positions are 32-bit floats by default, or half floats with [constant TEXTURE_FORMAT_HALF] (half the memory; about 1 mm of error at 2 m from the origin).
+		[b]Per-instance data contract[/b] of the generated shader, read from [member MultiMesh.use_custom_data] ([code]INSTANCE_CUSTOM[/code] in the shader): [code]r[/code] = frame A and [code]g[/code] = frame B (whole frame numbers, rounded and clamped to the baked range), [code]b[/code] = blend from frame A to frame B (0 to 1), [code]a[/code] = free for your own use. A [MultiMesh] instance whose custom data was never set shows frame 0. For a looping clip, set frame B to the next frame of the same clip (wrapping to the clip's first frame) and the blend to the fractional part of the playback position. Blending two frames of different clips also works.
+		[b]Limits:[/b] textures are at most 16384 texels per side. [code]frame_count * rows_per_frame[/code] must fit in 16384 rows: with the default width of 4096, a 6000-vertex soldier takes 2 rows per frame, so up to 8192 frames. Blend shapes are not baked (the rest shape is used). The skin scale that bone modifiers can apply internally is not included; poses are taken from [method Skeleton3D.get_bone_global_pose]. Surfaces without bone weights are baked at their rest position. The shader indexes the textures with [code]VERTEX_ID[/code], so the drawn mesh must keep the baked mesh's vertex order: draw the same mesh (or a [method Resource.duplicate] of it), and clear its [member ArrayMesh.shadow_mesh], whose vertices are merged differently.
+		[b]Motion vectors:[/b] the per-vertex VAT motion is not included in motion vectors, only the instance transform motion. TAA, FSR 2/3 and DLSS may therefore smear limbs slightly; this is acceptable for distant crowds, which is what this is for. Keep close characters on their full [Skeleton3D] model.
+		[b]Usage:[/b] bake a soldier's run cycle at load time, draw far bots with one [MultiMeshInstance3D], and hand a bot back to its full [Skeleton3D] model when it comes close.
+		[codeblock]
+		const BAKE_FPS = 15.0
+		const MAX_FAR_BOTS = 500
+
+		var bake: Dictionary
+		var multimesh: MultiMesh
+
+		func setup_crowd(soldier: Node3D) -&gt; void:
+			var skeleton: Skeleton3D = soldier.get_node("Skeleton3D")
+			var body: MeshInstance3D = skeleton.get_node("Body")
+			var anim: AnimationPlayer = soldier.get_node("AnimationPlayer")
+
+			# Sample the run cycle into one pose per frame.
+			var poses = []
+			anim.play("run")
+			var frames = int(anim.current_animation_length * BAKE_FPS)
+			for i in frames:
+				anim.seek(i / BAKE_FPS, true)
+				poses.append(VertexAnimationBaker.capture_skeleton_pose(skeleton))
+			bake = VertexAnimationBaker.bake_from_skeleton(body.mesh, body.skin, skeleton, poses)
+			if bake.is_empty():
+				return # The reason was printed as an error.
+
+			# One VAT material per surface, copying the soldier's StandardMaterial3D textures and colors.
+			var sources = []
+			for s in body.mesh.get_surface_count():
+				sources.append(body.get_active_material(s))
+			var materials = VertexAnimationBaker.create_materials(bake, sources)
+
+			# A copy of the mesh carries the per-surface materials, and an AABB that covers every baked pose
+			# (VAT moves vertices outside the rest AABB). The MultiMesh AABB then follows the instances.
+			var crowd_mesh: ArrayMesh = body.mesh.duplicate()
+			for s in crowd_mesh.get_surface_count():
+				crowd_mesh.surface_set_material(s, materials[s])
+			crowd_mesh.custom_aabb = bake.aabb
+			# An imported shadow mesh has its own vertex order, which the baked textures do not match.
+			crowd_mesh.shadow_mesh = null
+
+			multimesh = MultiMesh.new()
+			multimesh.transform_format = MultiMesh.TRANSFORM_3D
+			multimesh.use_custom_data = true
+			multimesh.mesh = crowd_mesh
+			multimesh.instance_count = MAX_FAR_BOTS
+			multimesh.visible_instance_count = 0
+			var crowd = MultiMeshInstance3D.new()
+			crowd.multimesh = multimesh
+			add_child(crowd)
+
+		# Call every frame (or every few frames) with the bots that are far away. Each bot has a full soldier model
+		# ("model", hidden while far) and a random "anim_offset" so the crowd does not move in lockstep.
+		func update_far_bots(far_bots: Array, time: float) -&gt; void:
+			var frame_count: int = bake.frame_count
+			var count = mini(far_bots.size(), MAX_FAR_BOTS)
+			for i in count:
+				var bot = far_bots[i]
+				# The transform the full model's MeshInstance3D would have.
+				multimesh.set_instance_transform(i, bot.model.get_node("Skeleton3D/Body").global_transform)
+				var f = fmod(time * BAKE_FPS + bot.anim_offset, frame_count)
+				var a = floorf(f)
+				multimesh.set_instance_custom_data(i, Color(a, fmod(a + 1.0, frame_count), f - a, 0.0))
+			multimesh.visible_instance_count = count
+
+		# When a bot comes close, drop it from far_bots (it disappears from the MultiMesh at the next
+		# update_far_bots call) and show its full model, which animates with its own Skeleton3D again.
+		func promote_to_full_model(bot) -&gt; void:
+			bot.model.visible = true
+			bot.model.get_node("AnimationPlayer").play("run")
+		[/codeblock]
+		The bake is a one-off cost of O(vertices × poses × weights) and runs on worker threads when there are several poses. Nothing in this class runs unless a script calls it.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="bake" qualifiers="static">
+			<return type="Dictionary" />
+			<param index="0" name="mesh" type="Mesh" />
+			<param index="1" name="skin" type="Skin" />
+			<param index="2" name="bone_count" type="int" />
+			<param index="3" name="poses" type="PackedFloat32Array" />
+			<param index="4" name="format" type="int" enum="VertexAnimationBaker.TextureFormat" default="0" />
+			<param index="5" name="bake_normals" type="bool" default="true" />
+			<param index="6" name="bake_tangents" type="bool" default="false" />
+			<param index="7" name="max_texture_width" type="int" default="4096" />
+			<param index="8" name="bone_names" type="PackedStringArray" default="PackedStringArray()" />
+			<description>
+				CPU-skins every vertex of [param mesh] for every pose in [param poses] and returns the vertex animation textures. [param poses] holds [code]bone_count * 12[/code] floats per pose (see the pose layout in the class description); the number of poses is the number of frames.
+				Each vertex is skinned like the GPU does it for a [MeshInstance3D]: the skinning transform of a skin bind is the bone's global pose multiplied by the bind's pose, and the weighted transforms are summed (4 or 8 weights per vertex, [constant Mesh.ARRAY_FLAG_USE_8_BONE_WEIGHTS]). Binds are resolved like [Skeleton3D] does: a named bind uses the bone of that name from [param bone_names] (required when [param skin] has named binds), otherwise the bind's bone index. If [param skin] is [code]null[/code], the poses are used directly as the skinning transforms (bind [code]i[/code] is bone [code]i[/code] with an identity bind pose). To get the default skin a [MeshInstance3D] uses, call [method Skeleton3D.create_skin_from_rest_transforms] or use [method bake_from_skeleton].
+				[param max_texture_width] (1 to 16384) caps the texture width; meshes with more vertices wrap to more rows per frame. [param bake_tangents] is only needed for normal-mapped materials.
+				Returns an empty [Dictionary] and prints an error when the input is invalid (no surfaces or bone weights, mismatched array sizes, bone indices outside the skin, too many frames for the texture height). Otherwise the [Dictionary] has these keys:
+				- [code]position_texture[/code]: [ImageTexture], [constant Image.FORMAT_RGBAF] or [constant Image.FORMAT_RGBAH].
+				- [code]normal_texture[/code]: [ImageTexture] in [constant Image.FORMAT_RGBAH], or [code]null[/code] when [param bake_normals] is [code]false[/code].
+				- [code]tangent_texture[/code]: [ImageTexture] in [constant Image.FORMAT_RGBAH], or [code]null[/code] when [param bake_tangents] is [code]false[/code].
+				- [code]frame_count[/code], [code]rows_per_frame[/code], [code]texture_width[/code], [code]texture_height[/code], [code]vertex_count[/code] (all surfaces): [int].
+				- [code]surface_vertex_offsets[/code], [code]surface_vertex_counts[/code]: [PackedInt32Array], one entry per surface.
+				- [code]aabb[/code]: [AABB] covering every vertex in every pose, in mesh space. Assign it to [member ArrayMesh.custom_aabb] of the mesh drawn by the [MultiMesh], because the animated vertices leave the rest pose's AABB.
+				- [code]texture_format[/code]: the [enum TextureFormat] used.
+			</description>
+		</method>
+		<method name="bake_from_skeleton" qualifiers="static">
+			<return type="Dictionary" />
+			<param index="0" name="mesh" type="Mesh" />
+			<param index="1" name="skin" type="Skin" />
+			<param index="2" name="skeleton" type="Skeleton3D" />
+			<param index="3" name="poses" type="Array" />
+			<param index="4" name="format" type="int" enum="VertexAnimationBaker.TextureFormat" default="0" />
+			<param index="5" name="bake_normals" type="bool" default="true" />
+			<param index="6" name="bake_tangents" type="bool" default="false" />
+			<param index="7" name="max_texture_width" type="int" default="4096" />
+			<description>
+				Same as [method bake], using [param skeleton] for the bone count and bone names. Each element of [param poses] is one frame: either a [PackedFloat32Array] of 12 floats per bone (as returned by [method capture_skeleton_pose]) or an [Array] with one [Transform3D] global pose per bone. If [param poses] is empty, the skeleton's current pose is baked as a single frame.
+				If [param skin] is [code]null[/code], the skin is made with [method Skeleton3D.create_skin_from_rest_transforms], which is what [MeshInstance3D] does when its [member MeshInstance3D.skin] is not set. Pass [member MeshInstance3D.skin] (which may be [code]null[/code]) to match the soldier's [MeshInstance3D] exactly.
+			</description>
+		</method>
+		<method name="capture_skeleton_pose" qualifiers="static">
+			<return type="PackedFloat32Array" />
+			<param index="0" name="skeleton" type="Skeleton3D" />
+			<description>
+				Returns the current global pose of every bone of [param skeleton], 12 floats per bone in the pose layout described above. Call it after posing the skeleton (for example after [method AnimationMixer.advance] or [method AnimationPlayer.seek] with [code]update[/code] set to [code]true[/code]) to collect the frames for [method bake_from_skeleton].
+			</description>
+		</method>
+		<method name="create_materials" qualifiers="static">
+			<return type="Array" />
+			<param index="0" name="bake_result" type="Dictionary" />
+			<param index="1" name="source_materials" type="Array" default="[]" />
+			<param index="2" name="features" type="int" enum="VertexAnimationBaker.ShaderFeature" is_bitfield="true" default="1" />
+			<description>
+				Returns one [ShaderMaterial] per mesh surface for [param bake_result] (a result of [method bake] or [method bake_from_skeleton]). All of them share one [Shader] made from [method get_shader_code], so it is compiled once; each material sets [code]vat_vertex_offset[/code] for its surface. Assign material [code]i[/code] to surface [code]i[/code] of the mesh drawn by the [MultiMesh].
+				If [param source_materials] has a [BaseMaterial3D] for a surface, its albedo color and texture, metallic, roughness (with their textures and texture channels), specular, UV1 scale and offset are copied; with [constant SHADER_FEATURE_NORMAL_MAP] its normal map and normal scale, and with [constant SHADER_FEATURE_ALPHA_SCISSOR] its alpha scissor threshold. Other material settings (emission, ORM textures, cull mode, transparency other than alpha scissor) are not copied.
+				Normals and tangents in [param features] are dropped, with a warning, when the bake did not include them.
+			</description>
+		</method>
+		<method name="get_shader_code" qualifiers="static">
+			<return type="String" />
+			<param index="0" name="features" type="int" enum="VertexAnimationBaker.ShaderFeature" is_bitfield="true" default="1" />
+			<description>
+				Returns the code of a spatial shader that plays the baked animation on a [MultiMesh]. In [code]vertex()[/code] it reads the frames and blend from [code]INSTANCE_CUSTOM[/code] (see the per-instance data contract in the class description), fetches the baked data with [code]texelFetch()[/code] at [code]VERTEX_ID + vat_vertex_offset[/code], blends the two frames and writes [code]VERTEX[/code] (and [code]NORMAL[/code], [code]TANGENT[/code] and [code]BINORMAL[/code] with the matching features). [code]fragment()[/code] is a basic PBR material.
+				Uniforms set by [method create_materials]: [code]vat_position_texture[/code], [code]vat_normal_texture[/code], [code]vat_tangent_texture[/code], [code]vat_texture_width[/code], [code]vat_rows_per_frame[/code], [code]vat_frame_count[/code], [code]vat_vertex_offset[/code], and the material uniforms [code]albedo[/code], [code]texture_albedo[/code], [code]metallic[/code], [code]texture_metallic[/code], [code]metallic_texture_channel[/code], [code]roughness[/code], [code]texture_roughness[/code], [code]roughness_texture_channel[/code], [code]specular[/code], [code]uv1_scale[/code], [code]uv1_offset[/code], [code]texture_normal[/code], [code]normal_scale[/code] and [code]alpha_scissor_threshold[/code]. Use it as a starting point for your own shader; per-instance values beyond [code]INSTANCE_CUSTOM[/code] can come from [code]instance uniform[/code]s.
+			</description>
+		</method>
+	</methods>
+	<constants>
+		<constant name="TEXTURE_FORMAT_FLOAT" value="0" enum="TextureFormat">
+			Positions are stored as 32-bit floats ([constant Image.FORMAT_RGBAF], 16 bytes per vertex per frame).
+		</constant>
+		<constant name="TEXTURE_FORMAT_HALF" value="1" enum="TextureFormat">
+			Positions are stored as 16-bit floats ([constant Image.FORMAT_RGBAH], 8 bytes per vertex per frame). Precision drops with the distance from the mesh origin: fine for distant characters.
+		</constant>
+		<constant name="SHADER_FEATURE_NORMALS" value="1" enum="ShaderFeature" is_bitfield="true">
+			The shader writes the baked normals. Without it the rest normals are used, which light the animated mesh wrongly.
+		</constant>
+		<constant name="SHADER_FEATURE_TANGENTS" value="2" enum="ShaderFeature" is_bitfield="true">
+			The shader writes the baked tangents and binormals. Needs [constant SHADER_FEATURE_NORMALS] and a bake with [code]bake_tangents[/code].
+		</constant>
+		<constant name="SHADER_FEATURE_NORMAL_MAP" value="4" enum="ShaderFeature" is_bitfield="true">
+			The shader samples a normal map ([code]texture_normal[/code]). Combine with [constant SHADER_FEATURE_TANGENTS] for correct shading on animated limbs.
+		</constant>
+		<constant name="SHADER_FEATURE_ALPHA_SCISSOR" value="8" enum="ShaderFeature" is_bitfield="true">
+			The shader uses alpha scissor transparency ([code]alpha_scissor_threshold[/code]).
+		</constant>
+	</constants>
+</class>

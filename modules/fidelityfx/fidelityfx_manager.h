@@ -7,6 +7,7 @@
 #include "core/string/ustring.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
+#include "servers/rendering/renderer_rd/upscaler_common.h"
 
 #include <atomic>
 
@@ -23,13 +24,7 @@ class FidelityFXManager : public Object {
 	GDCLASS(FidelityFXManager, Object);
 
 public:
-	struct VulkanImageResource {
-		void *vk_image = nullptr;
-		uint32_t vk_format = 0;
-		uint32_t vk_usage = 0;
-		uint32_t width = 0;
-		uint32_t height = 0;
-	};
+	using VulkanImageResource = UpscalerVulkanImage;
 
 	struct FSR3DispatchParams {
 		uint32_t viewport_id = 0;
@@ -66,6 +61,10 @@ private:
 	static FidelityFXManager *singleton;
 
 	void *loader_module = nullptr;
+	// amd_fidelityfx_upscaler_vk.dll, checked and loaded before the loader so the loader uses this copy.
+	void *provider_module = nullptr;
+	// Name of the upscaler version the loaded provider uses (set once, before vulkan_bound).
+	String provider_version;
 	bool device_registered = false;
 	std::atomic<bool> bind_attempted{ false };
 	std::atomic<bool> vulkan_bound{ false };
@@ -112,6 +111,7 @@ public:
 	bool is_available() const { return vulkan_bound.load(); }
 	// Loads and binds the SDK on first use. False without the DLLs or on an unsupported GPU.
 	bool is_fsr3_supported();
+	// The loaded provider's FSR version once bound, otherwise the version of the headers the engine was built with.
 	String get_sdk_version() const;
 
 	// Render thread, before queueing a dispatch: makes sure the viewport's context exists for these sizes

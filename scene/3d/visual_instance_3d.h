@@ -143,6 +143,9 @@ private:
 	float lightmap_texel_scale = 1.0f;
 	GIMode gi_mode = GI_MODE_STATIC;
 	bool ignore_occlusion_culling = false;
+	// Concept Engine: opt-in, runtime-only (PROPERTY_USAGE_NONE: never saved to scenes, so stock 4.8 loads them).
+	float shadow_max_distance = 0.0f;
+	bool visibility_feedback = false;
 
 	const StringName *_instance_uniform_get_remap(const StringName &p_name) const;
 
@@ -209,6 +212,14 @@ public:
 
 	void set_ignore_occlusion_culling(bool p_enabled);
 	bool is_ignoring_occlusion_culling();
+
+	// Concept Engine: per-instance shadow distance and visibility feedback (doc: GeometryInstance3D.xml).
+	void set_shadow_max_distance(float p_distance);
+	float get_shadow_max_distance() const;
+	void set_visibility_feedback(bool p_enabled);
+	bool is_visibility_feedback_enabled() const;
+	int64_t get_last_visible_frame() const;
+	bool is_visible_on_screen(int p_frames = 1) const;
 
 	virtual Ref<TriangleMesh> generate_triangle_mesh() const;
 

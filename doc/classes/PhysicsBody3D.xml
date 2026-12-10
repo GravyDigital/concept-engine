@@ -86,6 +86,19 @@
 				[param max_collisions] allows to retrieve more than one collision result.
 			</description>
 		</method>
+		<method name="test_move_batch" qualifiers="static">
+			<return type="PackedFloat32Array" />
+			<param index="0" name="bodies" type="PhysicsBody3D[]" />
+			<param index="1" name="from_offsets" type="PackedVector3Array" />
+			<param index="2" name="motions" type="PackedVector3Array" />
+			<param index="3" name="safe_margin" type="float" default="0.001" />
+			<param index="4" name="recovery_as_collision" type="bool" default="false" />
+			<description>
+				[b]Concept Engine only.[/b] Runs one [method test_move] probe per body, for example the step-climbing sweeps of many characters, and returns all results in one array without creating any objects. Probe [code]i[/code] starts at [code]bodies[i][/code]'s global transform with its origin moved by [code]from_offsets[i][/code] (pass an empty array for no offsets) and sweeps along [code]motions[i][/code]. [param motions] must have one entry per body.
+				The result has 12 floats per probe, starting at index [code]i * 12[/code]: [code]0[/code] is [code]1.0[/code] if the probe collided, else [code]0.0[/code]; [code]1[/code] is the safe fraction of the motion; [code]2..4[/code] are the travel (x, y, z); [code]5..7[/code] are the normal of the deepest collision; [code]8..10[/code] are its position; [code]11[/code] is its depth. Fields [code]5..11[/code] are [code]0.0[/code] when there is no collision. A [code]null[/code] body or a body outside the tree gives all zeros and prints an error.
+				With 4 or more probes, Jolt Physics and no separate physics thread, the probes run on [WorkerThreadPool] threads while this thread waits; otherwise they run in order on this thread. Either way the results are the same as calling [method test_move] for each.
+			</description>
+		</method>
 	</methods>
 	<members>
 		<member name="axis_lock_angular_x" type="bool" setter="set_axis_lock" getter="get_axis_lock" default="false">

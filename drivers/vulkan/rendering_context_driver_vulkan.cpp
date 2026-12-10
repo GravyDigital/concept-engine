@@ -387,6 +387,17 @@ RenderingContextDriverVulkan::RenderingContextDriverVulkan() {
 }
 
 RenderingContextDriverVulkan::~RenderingContextDriverVulkan() {
+#ifdef STREAMLINE_ENABLED
+	// Concept Engine: Streamline was initialized for this instance, but no device ever bound it (device creation
+	// failed and the engine fell back to another driver, say). Shut it down now, while the instance it was set up
+	// for still exists, rather than at core uninit after vkDestroyInstance. A bound Streamline was already shut down
+	// by the device driver.
+	StreamlineManager *sl = StreamlineManager::get_singleton();
+	if (sl != nullptr && sl->is_initialized() && !sl->is_available()) {
+		sl->shutdown();
+	}
+#endif
+
 	if (debug_messenger != VK_NULL_HANDLE && functions.DestroyDebugUtilsMessengerEXT != nullptr) {
 		functions.DestroyDebugUtilsMessengerEXT(instance, debug_messenger, get_allocation_callbacks(VK_OBJECT_TYPE_DEBUG_UTILS_MESSENGER_EXT));
 	}

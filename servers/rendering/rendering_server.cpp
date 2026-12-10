@@ -2522,6 +2522,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("skeleton_bone_set_transform_2d", "skeleton", "bone", "transform"), &RenderingServer::skeleton_bone_set_transform_2d);
 	ClassDB::bind_method(D_METHOD("skeleton_bone_get_transform_2d", "skeleton", "bone"), &RenderingServer::skeleton_bone_get_transform_2d);
 	ClassDB::bind_method(D_METHOD("skeleton_set_base_transform_2d", "skeleton", "base_transform"), &RenderingServer::skeleton_set_base_transform_2d);
+	ClassDB::bind_method(D_METHOD("skeleton_set_transforms", "skeleton", "transforms"), &RenderingServer::skeleton_set_transforms); // Concept Engine.
 
 	/* Light API */
 
@@ -3248,6 +3249,11 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("instance_set_extra_visibility_margin", "instance", "margin"), &RenderingServer::instance_set_extra_visibility_margin);
 	ClassDB::bind_method(D_METHOD("instance_set_visibility_parent", "instance", "parent"), &RenderingServer::instance_set_visibility_parent);
 	ClassDB::bind_method(D_METHOD("instance_set_ignore_culling", "instance", "enabled"), &RenderingServer::instance_set_ignore_culling);
+	// Concept Engine: opt-in shadow distance and visibility feedback.
+	ClassDB::bind_method(D_METHOD("instance_geometry_set_shadow_max_distance", "instance", "distance"), &RenderingServer::instance_geometry_set_shadow_max_distance);
+	ClassDB::bind_method(D_METHOD("instance_set_visibility_feedback", "instance", "enabled"), &RenderingServer::instance_set_visibility_feedback);
+	ClassDB::bind_method(D_METHOD("instance_get_last_visible_frame", "instance"), &RenderingServer::instance_get_last_visible_frame);
+	ClassDB::bind_method(D_METHOD("get_last_cull_frame"), &RenderingServer::get_last_cull_frame);
 
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_flag", "instance", "flag", "enabled"), &RenderingServer::instance_geometry_set_flag);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_cast_shadows_setting", "instance", "shadow_casting_setting"), &RenderingServer::instance_geometry_set_cast_shadows_setting);

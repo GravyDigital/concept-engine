@@ -554,21 +554,15 @@ def configure_msvc(env: "SConsEnvironment"):
         env.AppendUnique(CPPDEFINES=["USE_MIMALLOC"])
         env.Append(LINKFLAGS=["bcrypt.lib", "psapi.lib"])
 
+    # PGO: MSVC's own compiler only. Right after configure, SConstruct stops the build with an error for pgo with
+    # use_llvm (lld-link takes no -fprofile-instr-* flags) or MinGW, so these flags are only ever used by cl.exe.
     if env["pgo"] == "generate":
-        if env["use_llvm"]:
-            env.AppendUnique(CCFLAGS=["-fprofile-instr-generate"])
-            env.AppendUnique(LINKFLAGS=["-fprofile-instr-generate"])
-        else:
-            # /GENPROFILE works with the /LTCG link below (the older /LTCG:PGINSTRUMENT clashed with it).
-            env.AppendUnique(CCFLAGS=["/GL"])
-            env.AppendUnique(LINKFLAGS=["/LTCG", "/GENPROFILE"])
+        # /GENPROFILE works with the /LTCG link below (the older /LTCG:PGINSTRUMENT clashed with it).
+        env.AppendUnique(CCFLAGS=["/GL"])
+        env.AppendUnique(LINKFLAGS=["/LTCG", "/GENPROFILE"])
     elif env["pgo"] == "use":
-        if env["use_llvm"]:
-            env.AppendUnique(CCFLAGS=["-fprofile-instr-use=default.profdata"])
-            env.AppendUnique(LINKFLAGS=["-fprofile-instr-use=default.profdata"])
-        else:
-            env.AppendUnique(CCFLAGS=["/GL"])
-            env.AppendUnique(LINKFLAGS=["/LTCG", "/USEPROFILE"])
+        env.AppendUnique(CCFLAGS=["/GL"])
+        env.AppendUnique(LINKFLAGS=["/LTCG", "/USEPROFILE"])
 
     if env["lto"] == "auto":  # No LTO by default for MSVC, doesn't help.
         env["lto"] = "none"

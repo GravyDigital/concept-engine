@@ -1,0 +1,13 @@
+config_version=5
+
+[application]
+
+config/name="Concept Engine micro tests"
+
+[rendering]
+
+renderer/rendering_method="forward_plus"
+
+[physics]
+
+3d/physics_engine="Jolt Physics"

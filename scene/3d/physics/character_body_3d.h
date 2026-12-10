@@ -49,6 +49,13 @@ public:
 	bool move_and_slide();
 	void apply_floor_snap();
 
+	// Concept Engine: move_and_slide() for many bodies, collision work on WorkerThreadPool (doc: CharacterBody3D.xml).
+	static void move_and_slide_batch(const TypedArray<CharacterBody3D> &p_bodies);
+
+	// Concept Engine: don't re-set an unchanged global transform after move_and_slide() (doc: CharacterBody3D.xml).
+	void set_skip_unchanged_transform(bool p_enable);
+	bool is_skip_unchanged_transform_enabled() const;
+
 	const Vector3 &get_velocity() const;
 	void set_velocity(const Vector3 &p_velocity);
 
@@ -163,6 +170,47 @@ private:
 
 	Vector<PS3DT::MotionResult> motion_results;
 	Vector<Ref<KinematicCollision3D>> slide_colliders;
+
+	// Concept Engine: deferred-transform motion. While set, the motion solve reads and writes the body's global
+	// transform here instead of on the node, queries `server`, and the result is committed to the node once.
+	struct DeferredMotion {
+		PhysicsServer3D *server = nullptr;
+		// True on a worker thread of move_and_slide_batch(): only thread-safe server queries are allowed.
+		bool parallel = false;
+		bool dirty = false;
+		bool has_parent = false;
+		bool disable_scale = false;
+		Transform3D start_transform; // The node's global transform when the motion started.
+		Transform3D transform; // What get_global_transform() would return now.
+		Transform3D commit_transform; // The last value given to set_global_transform(), committed at the end.
+		Transform3D parent_transform; // The parent's global transform, for an exact set/get round trip.
+		Transform3D parent_inverse;
+	};
+	DeferredMotion *deferred_motion = nullptr;
+	bool skip_unchanged_transform = false;
+	bool in_motion_batch = false; // Set only during move_and_slide_batch(), to find duplicates and nested bodies.
+
+	struct MoveAndSlideBatchItem {
+		DeferredMotion motion;
+		double delta = 0.0;
+		Vector3 current_platform_velocity;
+		bool was_on_floor = false;
+	};
+	struct MoveAndSlideBatch {
+		CharacterBody3D *const *bodies = nullptr;
+		MoveAndSlideBatchItem *items = nullptr;
+	};
+	static void _move_and_slide_batch_task(void *p_userdata, uint32_t p_index);
+
+	void _move_and_slide_begin(double &r_delta, Vector3 &r_current_platform_velocity, bool &r_was_on_floor);
+	void _move_and_slide_solve(double p_delta, bool p_was_on_floor, const Vector3 &p_current_platform_velocity);
+	bool _move_and_slide_end(double p_delta, Vector3 p_current_platform_velocity);
+
+	void _deferred_motion_start(DeferredMotion &r_motion, PhysicsServer3D *p_server, bool p_parallel);
+	void _deferred_motion_commit();
+	Transform3D _motion_get_global_transform() const;
+	void _motion_set_global_transform(const Transform3D &p_transform);
+	bool _motion_move_and_collide(const PS3DT::MotionParameters &p_parameters, PS3DT::MotionResult &r_result, bool p_test_only, bool p_cancel_sliding);
 
 	void _move_and_slide_floating(double p_delta);
 	void _move_and_slide_grounded(double p_delta, bool p_was_on_floor);

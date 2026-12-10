@@ -37,6 +37,7 @@
 #include "editor/editor_string_names.h"
 #include "editor/file_system/editor_paths.h"
 #include "editor/settings/editor_settings.h"
+#include "editor/themes/concept_theme_defaults.h" // Concept Engine.
 #include "editor/themes/editor_color_map.h"
 #include "editor/themes/editor_fonts.h"
 #include "editor/themes/editor_icons.h"
@@ -357,11 +358,11 @@ EditorThemeManager::ThemeConfiguration EditorThemeManager::_create_theme_config(
 				preset_accent_color = Color(0.15, 0.55, 0.82);
 				preset_base_color = Color(0.89, 0.86, 0.79);
 				preset_contrast = light_contrast;
-			} else { // Default (Concept Engine Obsidian + Vermilion palette)
-				preset_accent_color = Color(0.941, 0.353, 0.275); // #F05A46 — readable vermilion-coral matching Concept Engine logo
-				preset_base_color = Color(0.106, 0.125, 0.149);   // #1B2026 — tactical obsidian-charcoal
-				preset_contrast = 0.28;
-				preset_icon_saturation = 1.6;
+			} else { // Default. Concept Engine: the Obsidian + Vermilion palette (concept_theme_defaults.h).
+				preset_accent_color = ConceptThemeDefaults::ACCENT_COLOR;
+				preset_base_color = ConceptThemeDefaults::BASE_COLOR;
+				preset_contrast = ConceptThemeDefaults::CONTRAST;
+				preset_icon_saturation = ConceptThemeDefaults::ICON_SATURATION;
 			}
 
 			config.accent_color = preset_accent_color;

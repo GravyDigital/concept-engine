@@ -868,6 +868,20 @@ Vector3 JoltPhysicsDirectSpaceState3D::get_closest_point_to_object_volume(RID p_
 	}
 }
 
+// Concept Engine: see PhysicsDirectSpaceState3D::begin_parallel_queries(). intersect_ray() only reads: the query
+// filter keeps const references, the narrow phase query takes no locks and the broad phase query takes shared
+// ones, and Jolt allows any number of such queries at once while nothing changes the physics system. The one
+// lazy write on that path, flush_pending_objects(), is done here first so the workers find nothing to flush.
+bool JoltPhysicsDirectSpaceState3D::begin_parallel_queries() {
+	if (JoltPhysicsServer3D::get_singleton()->is_on_separate_thread() || space->is_stepping()) {
+		return false;
+	}
+
+	space->flush_pending_objects();
+
+	return true;
+}
+
 bool JoltPhysicsDirectSpaceState3D::body_test_motion(const JoltBody3D &p_body, const PS3DT::MotionParameters &p_parameters, PS3DT::MotionResult *r_result) const {
 	ERR_FAIL_COND_V_MSG(space->is_stepping(), false, "body_test_motion (maybe from move_and_slide?) must not be called while the physics space is being stepped.");
 

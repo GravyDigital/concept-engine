@@ -328,6 +328,31 @@ void WorkerThreadPool::_notify_threads(const ThreadData *p_current_thread_data, 
 	}
 }
 
+// Concept Engine: a thread that waits on a task (or a group) needs it now. If it is still parked in the
+// low-priority queue because every low-priority slot is busy, the waiter would otherwise sleep until an unrelated
+// low-priority task finishes (e.g. the main thread blocked on a threaded load while other loads hold the slots).
+// Move it to the front of the normal queue and wake a thread for it. It runs as a normal task from then on, so it
+// takes no low-priority slot. Only scheduling changes, never what the task does. Call with task_mutex held.
+uint32_t WorkerThreadPool::_promote_awaited_low_priority(const Task *p_task, const Group *p_group) {
+	uint32_t promoted = 0;
+	SelfList<Task> *E = low_priority_task_queue.first();
+	while (E) {
+		SelfList<Task> *next = E->next();
+		Task *t = E->self();
+		if ((p_task && t == p_task) || (p_group && t->group == p_group)) {
+			low_priority_task_queue.remove(E);
+			t->low_priority = false;
+			task_queue.add(E);
+			promoted++;
+			if (p_task) {
+				break;
+			}
+		}
+		E = next;
+	}
+	return promoted;
+}
+
 bool WorkerThreadPool::_try_promote_low_priority_task() {
 	if (low_priority_task_queue.first()) {
 		Task *low_prio_task = low_priority_task_queue.first()->self();
@@ -439,6 +464,10 @@ Error WorkerThreadPool::wait_for_task_completion(TaskID p_task_id) {
 		task->waiting_pool++;
 	} else {
 		task->waiting_user++;
+	}
+
+	if (task->low_priority && _promote_awaited_low_priority(task, nullptr)) { // Concept Engine.
+		_notify_threads(caller_pool_thread, 1, 0);
 	}
 
 	if (caller_pool_thread) {
@@ -733,6 +762,17 @@ void WorkerThreadPool::wait_for_group_task_completion(GroupID p_group) {
 
 	{
 		Group *group = *groupp;
+
+		{ // Concept Engine: see _promote_awaited_low_priority().
+			MutexLock task_lock(task_mutex);
+			if (!group->completed.is_set()) {
+				uint32_t promoted = _promote_awaited_low_priority(nullptr, group);
+				if (promoted) {
+					ThreadData *caller_pool_thread = thread_ids.has(Thread::get_caller_id()) ? &threads[thread_ids[Thread::get_caller_id()]] : nullptr;
+					_notify_threads(caller_pool_thread, promoted, 0);
+				}
+			}
+		}
 
 		if (this == singleton) {
 			_unlock_unlockable_mutexes();

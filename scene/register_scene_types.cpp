@@ -276,6 +276,7 @@
 #include "scene/3d/sprite_3d.h"
 #include "scene/3d/trail_3d.h"
 #include "scene/3d/two_bone_ik_3d.h"
+#include "scene/3d/vertex_animation_baker.h" // Concept Engine: VAT crowd baker.
 #include "scene/3d/visible_on_screen_notifier_3d.h"
 #include "scene/3d/voxel_gi.h"
 #include "scene/3d/world_environment.h"
@@ -643,6 +644,7 @@ void register_scene_types() {
 	GDREGISTER_CLASS(Skin);
 	GDREGISTER_ABSTRACT_CLASS(SkinReference);
 	GDREGISTER_CLASS(Skeleton3D);
+	GDREGISTER_CLASS(VertexAnimationBaker); // Concept Engine: VAT crowd baker (static methods only, never saved in scenes).
 	GDREGISTER_CLASS(ImporterMesh);
 	GDREGISTER_CLASS(ImporterMeshInstance3D);
 	GDREGISTER_VIRTUAL_CLASS(VisualInstance3D);
