@@ -72,8 +72,9 @@ Functions changed since training are compiled without profile data, which is sti
 
 The DLLs that must sit next to the game exe:
 `sl.interposer.dll`, `sl.common.dll`, `sl.dlss.dll`, `sl.reflex.dll`, `sl.pcl.dll`, `nvngx_dlss.dll`,
-`NvLowLatencyVk.dll`, `amd_fidelityfx_loader_vk.dll` and `amd_fidelityfx_upscaler_vk.dll`. Without them the
-game still runs, but DLSS and FSR 3 fall back to FSR 2.2.
+`NvLowLatencyVk.dll`, `amd_fidelityfx_loader_vk.dll` and `amd_fidelityfx_upscaler_vk.dll`, plus `sl.dlss_g.dll` and
+`nvngx_dlssg.dll` for frame generation. Without them the game still runs, but DLSS and FSR 3 fall back to FSR 2.2
+(and frame generation reports unsupported).
 
 ---
 
