@@ -34,6 +34,9 @@
 
 class HTTPRequest;
 
+// GitHub repository whose latest release the project manager checks for updates.
+#define CONCEPT_RELEASES_REPO "GravyDigital/concept-engine"
+
 class EngineUpdateLabel : public LinkButton {
 	GDCLASS(EngineUpdateLabel, LinkButton);
 
@@ -79,6 +82,7 @@ private:
 	UpdateStatus status = UpdateStatus::NONE;
 	bool checked_update = false;
 	String available_newer_version;
+	String download_url;
 
 	String current_message;
 	Variant message_argument;

@@ -121,7 +121,7 @@ void ProjectManager::_notification(int p_what) {
 			SceneTree::get_singleton()->get_root()->set_title(GODOT_VERSION_NAME + String(" - ") + TTR("Project Manager", "Application"));
 
 			const String line1 = TTR("You don't have any projects yet.");
-			const String line2 = TTR("Get started by creating a new one,\nimporting one that exists, or by downloading a project template from the Asset Store!");
+			const String line2 = TTR("Get started by creating a new one,\nor by importing one that exists.");
 			empty_list_message->set_text(vformat("[center][b]%s[/b] %s[/center]", line1, line2));
 
 			_titlebar_resized();
@@ -299,7 +299,7 @@ void ProjectManager::_update_theme(bool p_skip_creation) {
 			erase_btn->set_button_icon(get_editor_theme_icon("Remove"));
 			erase_missing_btn->set_button_icon(get_editor_theme_icon("Clear"));
 			create_tag_btn->set_button_icon(get_editor_theme_icon("Add"));
-			donate_btn->set_button_icon(get_editor_theme_icon("Heart"));
+			download_update_btn->set_button_icon(get_editor_theme_icon("Download"));
 
 			tag_error->add_theme_color_override(SceneStringName(font_color), get_theme_color("error_color", EditorStringName(Editor)));
 			tag_edit_error->add_theme_color_override(SceneStringName(font_color), get_theme_color("error_color", EditorStringName(Editor)));
@@ -529,16 +529,9 @@ void ProjectManager::_update_list_placeholder() {
 		return;
 	}
 
-	empty_list_open_assetlib->set_visible(asset_library);
-
-	const int network_mode = EDITOR_GET("network/connection/network_mode");
-	if (network_mode == EditorSettings::NETWORK_OFFLINE) {
-		empty_list_open_assetlib->set_text(TTRC("Go Online and Open Asset Store"));
-		empty_list_online_warning->set_visible(true);
-	} else {
-		empty_list_open_assetlib->set_text(TTRC("Open Asset Store"));
-		empty_list_online_warning->set_visible(false);
-	}
+	// Concept Engine: no Asset Store.
+	empty_list_open_assetlib->set_visible(false);
+	empty_list_online_warning->set_visible(false);
 
 	empty_list_placeholder->show();
 }
@@ -1442,8 +1435,17 @@ void ProjectManager::_titlebar_resized() {
 	}
 }
 
-void ProjectManager::_open_donate_page() {
-	OS::get_singleton()->shell_open("https://fund.godotengine.org/?ref=project_manager");
+void ProjectManager::_on_engine_update_available(const String &p_version, const String &p_download_url) {
+	update_download_url = p_download_url;
+	download_update_btn->set_text(vformat(TTR("Download Update (%s)"), p_version));
+	download_update_btn->set_tooltip_text(p_download_url);
+	download_update_btn->show();
+}
+
+void ProjectManager::_download_update() {
+	if (!update_download_url.is_empty()) {
+		OS::get_singleton()->shell_open(update_download_url);
+	}
 }
 
 // Object methods.
@@ -1861,25 +1863,23 @@ ProjectManager::ProjectManager() {
 			erase_missing_btn->connect(SceneStringName(pressed), callable_mp(this, &ProjectManager::_erase_missing_projects));
 			sidebar_buttons_containter->add_child(erase_missing_btn);
 
-			donate_btn = memnew(Button);
-			donate_btn->set_text(TTRC("Donate"));
-			donate_btn->connect(SceneStringName(pressed), callable_mp(this, &ProjectManager::_open_donate_page));
-			project_list_sidebar->add_child(donate_btn);
+			// Shown when a newer Concept Engine release is on GitHub.
+			download_update_btn = memnew(Button);
+			download_update_btn->set_text(TTRC("Download Update"));
+			download_update_btn->set_auto_translate_mode(AUTO_TRANSLATE_MODE_DISABLED);
+			download_update_btn->hide();
+			download_update_btn->connect(SceneStringName(pressed), callable_mp(this, &ProjectManager::_download_update));
+			project_list_sidebar->add_child(download_update_btn);
 		}
 	}
 
-	// Asset store view.
-	if (AssetLibraryEditorPlugin::is_available()) {
-		asset_library = memnew(EditorAssetLibrary(true));
-		asset_library->set_name("AssetLibraryTab");
-		_add_main_view(MAIN_VIEW_ASSETLIB, TTRC("Asset Store"), Ref<Texture2D>(), asset_library);
-		asset_library->connect("install_asset", callable_mp(this, &ProjectManager::_install_project));
-	} else {
+	// Concept Engine: no Asset Store. An empty, hidden tab keeps MAIN_VIEW_ASSETLIB valid for the code that names it.
+	{
 		VBoxContainer *asset_library_filler = memnew(VBoxContainer);
 		asset_library_filler->set_name("AssetLibraryTab");
 		Button *asset_library_toggle = _add_main_view(MAIN_VIEW_ASSETLIB, TTRC("Asset Store"), Ref<Texture2D>(), asset_library_filler);
 		asset_library_toggle->set_disabled(true);
-		asset_library_toggle->set_tooltip_text(TTRC("Asset Store not available (due to using Web editor, or because SSL support disabled)."));
+		asset_library_toggle->hide();
 	}
 
 	// Footer bar.
@@ -1893,6 +1893,7 @@ ProjectManager::ProjectManager() {
 		EngineUpdateLabel *update_label = memnew(EngineUpdateLabel);
 		footer_bar->add_child(update_label);
 		update_label->connect("offline_clicked", callable_mp(this, &ProjectManager::_show_quick_settings));
+		update_label->connect("update_available", callable_mp(this, &ProjectManager::_on_engine_update_available));
 #endif
 
 		EditorVersionButton *version_btn = memnew(EditorVersionButton(EditorVersionButton::FORMAT_WITH_BUILD));

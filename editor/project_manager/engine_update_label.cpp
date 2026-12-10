@@ -33,20 +33,24 @@
 #include "core/io/json.h"
 #include "core/object/callable_mp.h"
 #include "core/os/os.h"
+#include "core/os/time.h"
 #include "core/version.h"
 #include "editor/editor_string_names.h"
 #include "editor/settings/editor_settings.h"
 #include "scene/main/http_request.h"
 
 bool EngineUpdateLabel::_can_check_updates() const {
-	return int(EDITOR_GET("network/connection/network_mode")) == EditorSettings::NETWORK_ONLINE &&
-			UpdateMode(int(EDITOR_GET("network/connection/check_for_updates"))) != UpdateMode::DISABLED;
+	// Concept Engine: the GitHub release check runs whatever the network mode is,
+	// and only "Check for Updates: Disable" turns it off.
+	return UpdateMode(int(EDITOR_GET("network/connection/check_for_updates"))) != UpdateMode::DISABLED;
 }
 
 void EngineUpdateLabel::_check_update() {
 	checked_update = true;
 	_set_status(UpdateStatus::BUSY);
-	http->request("https://godotengine.org/versions.json");
+	PackedStringArray headers;
+	headers.push_back("Accept: application/vnd.github+json");
+	http->request("https://api.github.com/repos/" CONCEPT_RELEASES_REPO "/releases/latest", headers);
 }
 
 void EngineUpdateLabel::_http_request_completed(int p_result, int p_response_code, const PackedStringArray &p_headers, const PackedByteArray &p_body) {
@@ -56,109 +60,62 @@ void EngineUpdateLabel::_http_request_completed(int p_result, int p_response_cod
 		return;
 	}
 
+	if (p_response_code == 404) {
+		// No release yet, or the repository is private (GitHub answers 404 to anonymous requests then).
+		_set_status(UpdateStatus::ERROR);
+		_set_message(TTRC("Couldn't find Concept Engine releases on GitHub (repository private?)."), theme_cache.error_color);
+		return;
+	}
+
 	if (p_response_code != 200) {
 		_set_status(UpdateStatus::ERROR);
 		_set_message(TTRC("Failed to check for updates. Response code: %d."), theme_cache.error_color, p_response_code);
 		return;
 	}
 
-	Array version_array;
-	{
-		const uint8_t *r = p_body.ptr();
-		String s = String::utf8((const char *)r, p_body.size());
-
-		Variant result = JSON::parse_string(s);
-		if (result == Variant()) {
-			_set_status(UpdateStatus::ERROR);
-			_set_message(TTRC("Failed to parse version JSON."), theme_cache.error_color);
-			return;
-		}
-		if (result.get_type() != Variant::ARRAY) {
-			_set_status(UpdateStatus::ERROR);
-			_set_message(TTRC("Received JSON data is not a valid version array."), theme_cache.error_color);
-			return;
-		}
-		version_array = result;
+	const Variant result = JSON::parse_string(String::utf8((const char *)p_body.ptr(), p_body.size()));
+	if (result.get_type() != Variant::DICTIONARY) {
+		_set_status(UpdateStatus::ERROR);
+		_set_message(TTRC("Failed to parse the GitHub release JSON."), theme_cache.error_color);
+		return;
 	}
+	const Dictionary release = result;
 
-	UpdateMode update_mode = UpdateMode(int(EDITOR_GET("network/connection/check_for_updates")));
-	if (update_mode == UpdateMode::AUTO) {
-		if (_get_version_type(GODOT_VERSION_STATUS) == VersionType::STABLE) {
-			update_mode = UpdateMode::NEWEST_STABLE;
-		} else {
-			update_mode = UpdateMode::NEWEST_UNSTABLE;
-		}
-	}
-	bool stable_only = update_mode == UpdateMode::NEWEST_STABLE || update_mode == UpdateMode::NEWEST_PATCH;
+	// Release tags are "concept-<short commit hash>".
+	const String tag = release.get("tag_name", "");
+	const String release_hash = tag.trim_prefix("concept-");
+	const String current_hash = String(GODOT_VERSION_HASH);
 
 	available_newer_version = String();
-	for (const Variant &data_bit : version_array) {
-		const Dictionary version_info = data_bit;
+	download_url = String();
 
-		const String base_version_string = version_info.get("name", "");
-		const PackedStringArray version_bits = base_version_string.split(".");
-
-		if (version_bits.size() < 2) {
-			continue;
-		}
-
-		int minor = version_bits[1].to_int();
-		if (version_bits[0].to_int() != GODOT_VERSION_MAJOR || minor < GODOT_VERSION_MINOR) {
-			continue;
-		}
-
-		int patch = 0;
-		if (version_bits.size() >= 3) {
-			patch = version_bits[2].to_int();
-		}
-
-		if (minor == GODOT_VERSION_MINOR && patch < GODOT_VERSION_PATCH) {
-			continue;
-		}
-
-		if (update_mode == UpdateMode::NEWEST_PATCH && minor > GODOT_VERSION_MINOR) {
-			continue;
-		}
-
-		const Array releases = version_info.get("releases", Array());
-		if (releases.is_empty()) {
-			continue;
-		}
-
-		const Dictionary newest_release = releases[0];
-		const String release_string = newest_release.get("name", "unknown");
-
-		int release_index;
-		VersionType release_type = _get_version_type(release_string, &release_index);
-
-		if (minor > GODOT_VERSION_MINOR || patch > GODOT_VERSION_PATCH) {
-			if (stable_only && release_type != VersionType::STABLE) {
-				continue;
-			}
-
-			available_newer_version = vformat("%s-%s", base_version_string, release_string);
-			break;
-		}
-
-		int current_version_index;
-		VersionType current_version_type = _get_version_type(GODOT_VERSION_STATUS, &current_version_index);
-
-		if (int(release_type) > int(current_version_type)) {
-			break;
-		}
-
-		if (int(release_type) == int(current_version_type) && release_index <= current_version_index) {
-			break;
-		}
-
-		available_newer_version = vformat("%s-%s", base_version_string, release_string);
-		break;
+	bool newer = false;
+	if (!release_hash.is_empty() && !current_hash.begins_with(release_hash)) {
+		// A different build: it's newer only if it was published after this build's commit,
+		// so a local build of a later commit doesn't offer an older release.
+		const String published_at = String(release.get("published_at", "")).trim_suffix("Z");
+		const int64_t published = published_at.is_empty() ? 0 : Time::get_singleton()->get_unix_time_from_datetime_string(published_at);
+		newer = GODOT_VERSION_TIMESTAMP == 0 || published > int64_t(GODOT_VERSION_TIMESTAMP);
 	}
 
-	if (!available_newer_version.is_empty()) {
+	if (newer) {
+		available_newer_version = release_hash;
+		download_url = release.get("html_url", "https://github.com/" CONCEPT_RELEASES_REPO "/releases/latest");
+		// Prefer the editor zip itself, so the button downloads it directly.
+		const Array assets = release.get("assets", Array());
+		for (const Variant &asset_variant : assets) {
+			const Dictionary asset = asset_variant;
+			const String name = asset.get("name", "");
+			if (name.contains("editor") && name.ends_with(".zip")) {
+				download_url = asset.get("browser_download_url", download_url);
+				break;
+			}
+		}
+
 		_set_status(UpdateStatus::UPDATE_AVAILABLE);
 		_set_message(TTRC("Update available: %s."), theme_cache.update_color, available_newer_version);
-	} else if (available_newer_version.is_empty()) {
+		emit_signal("update_available", available_newer_version, download_url);
+	} else {
 		_set_status(UpdateStatus::UP_TO_DATE);
 	}
 }
@@ -298,6 +255,7 @@ void EngineUpdateLabel::_notification(int p_what) {
 
 void EngineUpdateLabel::_bind_methods() {
 	ADD_SIGNAL(MethodInfo("offline_clicked"));
+	ADD_SIGNAL(MethodInfo("update_available", PropertyInfo(Variant::STRING, "version"), PropertyInfo(Variant::STRING, "download_url")));
 }
 
 void EngineUpdateLabel::pressed() {
@@ -311,7 +269,7 @@ void EngineUpdateLabel::pressed() {
 		} break;
 
 		case UpdateStatus::UPDATE_AVAILABLE: {
-			OS::get_singleton()->shell_open("https://godotengine.org/download/archive/" + available_newer_version);
+			OS::get_singleton()->shell_open(download_url);
 		} break;
 
 		default: {
