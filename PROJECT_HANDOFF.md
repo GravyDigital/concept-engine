@@ -76,6 +76,29 @@ The DLLs that must sit next to the game exe:
 `nvngx_dlssg.dll` for frame generation. Without them the game still runs, but DLSS and FSR 3 fall back to FSR 2.2
 (and frame generation reports unsupported).
 
+### Publishing a release (GitHub, then Discord)
+
+Builds go out as GitHub releases on GravyDigital/concept-engine, tagged `concept-<7-char hash>` of the commit they
+were built from. The project manager's update check compares that hash with its own build's and offers the
+editor zip. Each release is posted to the Concept Discord's #github-updates.
+
+1. Push the commit, then build both from it: `python -m SCons -j15 profile=custom.py d3d12=no` (editor, full
+   LTO) and `python -m SCons -j15 profile=custom_template_release.py d3d12=no pgo=use` (template). The editor exe
+   can't be replaced while an editor or a game run uses it: check first.
+2. Write the notes (what each zip is, then "New since `<last release>`") without checksums, and dry-run:
+   `py -3.11 .github/scripts/concept_release.py --notes notes.md --dry-run`. It checks that both builds are from
+   the same pushed commit, packs the two zips (each exe with its `.console` wrapper and the 11 runtime DLLs), and
+   prints the notes with their SHA-256 lines.
+3. Publish: the same without `--dry-run`. It runs `gh release create`, then posts the release to Discord with
+   `.github/scripts/discord_release.py`.
+
+The Discord post runs on this PC because GitHub Actions is off for the repo (no minutes left). The webhook URL
+is read from `DISCORD_WEBHOOK_URL`, or else from `%USERPROFILE%\.config\concept-engine\discord_webhook` (one line,
+outside the repo, never committed). To post a release that already exists:
+`py -3.11 .github/scripts/discord_release.py --tag concept-<hash>` (add `--dry-run` to see the message first).
+`.github/workflows/concept_discord_release.yml` does the same from GitHub if Actions is ever turned on. Then
+publish with `--no-discord`, or each release posts twice.
+
 ---
 
 ## 2. Upscalers: DLSS / DLAA (NVIDIA) and FSR 3.1 / 4 (AMD)
