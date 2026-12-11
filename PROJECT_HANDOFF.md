@@ -269,6 +269,17 @@ Before this, DLSS reported "not enabled" and stayed off.
   fills one float buffer and calls `RenderingServer.skeleton_set_transforms` once per skin instead of
   `skeleton_bone_set_transform` per bone (one queued command instead of N with a render thread). Same floats, same
   bind mapping, same dirty marking; an out-of-range bind falls back to the stock per-bone loop.
+- **`ConceptFrameProfiler`** (Engine singleton, added 2026-12-11, off by default; `core/os/concept_frame_profiler.*`):
+  timers that split each physics tick into its parts (interpolation pump, physics sync, the SceneTree's physics
+  process in seven parts, navigation, the physics step, the end-of-tick flush) and the two per-frame interpolation
+  passes, plus counters for the per-node work (`NOTIFICATION_TRANSFORM_CHANGED` sent, `Node3D` propagation reach,
+  render instance transforms sent directly and by interpolation, nodes pumped and interpolated). Script reads it with
+  `Engine.get_singleton("ConceptFrameProfiler")`: `enabled = true`, then `take()` returns the totals since the last
+  call and zeroes them. In every build, release templates included. Off, each site is one branch on a static bool.
+  Hooks: `main/main.cpp` (physics loop, registration), `scene/main/scene_tree.cpp` (`iteration_prepare`,
+  `physics_process`, `iteration_end`, `process`, `flush_transform_notifications`), `scene/main/scene_tree_fti.cpp`,
+  `scene/3d/node_3d.cpp`, `scene/3d/visual_instance_3d.cpp`. Asked for by Dead Circuit, to find where BIG WAR
+  64v64's physics time goes. Test: `frame_profiler_test.gd` (headless).
 - **Runtime differences that reach every game** (not opt-in, all harmless): the two exit fixes above;
   `version.py`'s name as Vulkan's `pEngineName` and as the NVIDIA OpenGL profile-name fallback; the two items just
   above. Editor theme defaults live in `editor/themes/concept_theme_defaults.h`.

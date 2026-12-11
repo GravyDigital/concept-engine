@@ -30,6 +30,8 @@
 
 #include "scene_tree.h"
 
+#include "core/os/concept_frame_profiler.h"
+
 STATIC_ASSERT_INCOMPLETE_TYPE(class, RenderingServer);
 
 #include "core/config/engine.h"
@@ -202,13 +204,16 @@ void SceneTree::flush_transform_notifications() {
 	_THREAD_SAFE_METHOD_
 
 	SelfList<Node> *n = xform_change_list.first();
+	uint64_t notified = 0;
 	while (n) {
 		Node *node = n->self();
 		SelfList<Node> *nx = n->next();
 		xform_change_list.remove(n);
 		n = nx;
 		node->notification(NOTIFICATION_TRANSFORM_CHANGED);
+		notified++;
 	}
+	ConceptFrameProfiler::count(ConceptFrameProfiler::COUNT_TRANSFORM_NOTIFICATIONS, notified);
 }
 
 bool SceneTree::is_accessibility_enabled() const {
@@ -631,17 +636,26 @@ void SceneTree::iteration_prepare() {
 	if (_physics_interpolation_enabled) {
 		// Make sure any pending transforms from the last tick / frame
 		// are flushed before pumping the interpolation prev and currents.
+		uint64_t t = ConceptFrameProfiler::begin();
 		flush_transform_notifications();
+		ConceptFrameProfiler::end(ConceptFrameProfiler::PHYSICS_PREPARE_FLUSH, t);
+		t = ConceptFrameProfiler::begin();
 		get_scene_tree_fti().tick_update();
+		ConceptFrameProfiler::end(ConceptFrameProfiler::PHYSICS_PREPARE_FTI_TICK, t);
+		t = ConceptFrameProfiler::begin();
 		RenderingServer::get_singleton()->tick();
+		ConceptFrameProfiler::end(ConceptFrameProfiler::PHYSICS_PREPARE_RS_TICK, t);
 	}
 }
 
 bool SceneTree::physics_process(double p_time) {
 	current_frame++;
 
+	uint64_t t = ConceptFrameProfiler::begin();
 	flush_transform_notifications();
+	ConceptFrameProfiler::end(ConceptFrameProfiler::PHYSICS_SCENE_FLUSH_START, t);
 
+	t = ConceptFrameProfiler::begin();
 	if (MainLoop::physics_process(p_time)) {
 		_quit = true;
 	}
@@ -652,21 +666,32 @@ bool SceneTree::physics_process(double p_time) {
 #if !defined(PHYSICS_2D_DISABLED) || !defined(PHYSICS_3D_DISABLED)
 	call_group(SNAME("_picking_viewports"), SNAME("_process_picking"));
 #endif // !defined(PHYSICS_2D_DISABLED) || !defined(PHYSICS_3D_DISABLED)
+	ConceptFrameProfiler::end(ConceptFrameProfiler::PHYSICS_SCENE_MAIN_LOOP, t);
 
+	t = ConceptFrameProfiler::begin();
 	_process(true);
+	ConceptFrameProfiler::end(ConceptFrameProfiler::PHYSICS_SCENE_NODES, t);
 
+	t = ConceptFrameProfiler::begin();
 	_flush_ugc();
 	MessageQueue::get_singleton()->flush(); //small little hack
+	ConceptFrameProfiler::end(ConceptFrameProfiler::PHYSICS_SCENE_MESSAGES, t);
 
+	t = ConceptFrameProfiler::begin();
 	process_timers(p_time, true); //go through timers
 	process_tweens(p_time, true);
+	ConceptFrameProfiler::end(ConceptFrameProfiler::PHYSICS_SCENE_TIMERS, t);
 
+	t = ConceptFrameProfiler::begin();
 	flush_transform_notifications();
+	ConceptFrameProfiler::end(ConceptFrameProfiler::PHYSICS_SCENE_FLUSH_END, t);
 
+	t = ConceptFrameProfiler::begin();
 	// This should happen last because any processing that deletes something beforehand might expect the object to be removed in the same frame.
 	_flush_delete_queue();
 
 	_call_idle_callbacks();
+	ConceptFrameProfiler::end(ConceptFrameProfiler::PHYSICS_SCENE_CLEANUP, t);
 
 	return _quit;
 }
@@ -675,13 +700,17 @@ void SceneTree::iteration_end() {
 	// When physics interpolation is active, we want all pending transforms
 	// to be flushed to the RenderingServer before finishing a physics tick.
 	if (_physics_interpolation_enabled) {
+		uint64_t t = ConceptFrameProfiler::begin();
 		flush_transform_notifications();
+		ConceptFrameProfiler::end(ConceptFrameProfiler::PHYSICS_END_FLUSH, t);
 
 #ifndef _3D_DISABLED
 		// Any objects performing client physics interpolation
 		// should be given an opportunity to keep their previous transforms
 		// up to date.
+		t = ConceptFrameProfiler::begin();
 		_client_physics_interpolation.physics_process();
+		ConceptFrameProfiler::end(ConceptFrameProfiler::PHYSICS_END_CLIENT_INTERP, t);
 #endif
 	}
 }
@@ -694,8 +723,10 @@ bool SceneTree::process(double p_time) {
 		// the FTI update.
 		// If this is not done, we can end up with a deferred `set_transform()`
 		// overwriting the interpolated xform in the server.
+		const uint64_t t = ConceptFrameProfiler::begin();
 		flush_transform_notifications();
 		get_scene_tree_fti().frame_update(get_root(), true);
+		ConceptFrameProfiler::end(ConceptFrameProfiler::FRAME_FTI_START, t);
 	}
 
 	if (MainLoop::process(p_time)) {
@@ -782,7 +813,9 @@ bool SceneTree::process(double p_time) {
 	// Second pass of scene tree fixed timestep interpolation.
 	// ToDo: Possibly needs another flush_transform_notifications here
 	// depending on whether there are side effects to _call_idle_callbacks().
+	const uint64_t fti_end_t = ConceptFrameProfiler::begin();
 	get_scene_tree_fti().frame_update(get_root(), false);
+	ConceptFrameProfiler::end(ConceptFrameProfiler::FRAME_FTI_END, fti_end_t);
 
 	if (_physics_interpolation_enabled) {
 		RenderingServer::get_singleton()->pre_draw(true);

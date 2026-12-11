@@ -55,6 +55,7 @@
 #include "core/object/class_db.h"
 #include "core/object/message_queue.h"
 #include "core/object/script_language.h"
+#include "core/os/concept_frame_profiler.h"
 #include "core/os/os.h"
 #include "core/os/process_id.h"
 #include "core/os/time.h"
@@ -174,6 +175,7 @@ static Input *input = nullptr;
 static InputMap *input_map = nullptr;
 static TranslationServer *translation_server = nullptr;
 static Performance *performance = nullptr;
+static ConceptFrameProfiler *concept_frame_profiler = nullptr; // Concept Engine: physics tick breakdown.
 static PackedData *packed_data = nullptr;
 #ifdef MINIZIP_ENABLED
 static ZipArchive *zip_packed_data = nullptr;
@@ -1046,6 +1048,9 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 	performance = memnew(Performance);
 	GDREGISTER_CLASS(Performance);
 	engine->add_singleton(Engine::Singleton("Performance", performance));
+	concept_frame_profiler = memnew(ConceptFrameProfiler);
+	GDREGISTER_CLASS(ConceptFrameProfiler);
+	engine->add_singleton(Engine::Singleton("ConceptFrameProfiler", concept_frame_profiler));
 
 	// Only flush stdout in debug builds by default, as spamming `print()` will
 	// decrease performance if this is enabled.
@@ -3121,6 +3126,10 @@ error:
 	EngineDebugger::deinitialize();
 
 	memdelete(performance);
+	if (concept_frame_profiler) {
+		memdelete(concept_frame_profiler);
+		concept_frame_profiler = nullptr;
+	}
 	performance = nullptr;
 	memdelete(input_map);
 	input_map = nullptr;
@@ -5112,6 +5121,8 @@ bool Main::iteration() {
 		Engine::get_singleton()->_physics_frames++;
 
 		uint64_t physics_begin = OS::get_singleton()->get_ticks_usec();
+		ConceptFrameProfiler::physics_frame();
+		const uint64_t cfp_total = ConceptFrameProfiler::begin();
 
 		// Prepare the fixed timestep interpolated nodes BEFORE they are updated
 		// by the physics server, otherwise the current and previous transforms
@@ -5120,9 +5131,12 @@ bool Main::iteration() {
 		OS::get_singleton()->get_main_loop()->iteration_prepare();
 
 #ifndef PHYSICS_3D_DISABLED
+		uint64_t cfp_t = ConceptFrameProfiler::begin();
 		GodotProfileZoneGrouped(_physics_zone, "PhysicsServer3D::sync");
 		PhysicsServer3D::get_singleton()->sync();
 		PhysicsServer3D::get_singleton()->flush_queries();
+#else
+		uint64_t cfp_t = ConceptFrameProfiler::begin();
 #endif // PHYSICS_3D_DISABLED
 
 #ifndef PHYSICS_2D_DISABLED
@@ -5130,6 +5144,7 @@ bool Main::iteration() {
 		PhysicsServer2D::get_singleton()->sync();
 		PhysicsServer2D::get_singleton()->flush_queries();
 #endif // PHYSICS_2D_DISABLED
+		ConceptFrameProfiler::end(ConceptFrameProfiler::PHYSICS_SYNC, cfp_t);
 
 		GodotProfileZoneGrouped(_physics_zone, "physics_process");
 		if (OS::get_singleton()->get_main_loop()->physics_process(physics_step * time_scale)) {
@@ -5145,6 +5160,7 @@ bool Main::iteration() {
 			break;
 		}
 
+		cfp_t = ConceptFrameProfiler::begin();
 #if !defined(NAVIGATION_2D_DISABLED) || !defined(NAVIGATION_3D_DISABLED)
 		uint64_t navigation_begin = OS::get_singleton()->get_ticks_usec();
 
@@ -5162,7 +5178,9 @@ bool Main::iteration() {
 
 		message_queue->flush();
 #endif // !defined(NAVIGATION_2D_DISABLED) || !defined(NAVIGATION_3D_DISABLED)
+		ConceptFrameProfiler::end(ConceptFrameProfiler::PHYSICS_NAVIGATION, cfp_t);
 
+		cfp_t = ConceptFrameProfiler::begin();
 #ifndef PHYSICS_3D_DISABLED
 		GodotProfileZoneGrouped(_profile_zone, "3D physics");
 		PhysicsServer3D::get_singleton()->end_sync();
@@ -5174,11 +5192,15 @@ bool Main::iteration() {
 		PhysicsServer2D::get_singleton()->end_sync();
 		PhysicsServer2D::get_singleton()->step(physics_step * time_scale);
 #endif // PHYSICS_2D_DISABLED
+		ConceptFrameProfiler::end(ConceptFrameProfiler::PHYSICS_STEP, cfp_t);
 
+		cfp_t = ConceptFrameProfiler::begin();
 		message_queue->flush();
+		ConceptFrameProfiler::end(ConceptFrameProfiler::PHYSICS_STEP_MESSAGES, cfp_t);
 
 		GodotProfileZoneGrouped(_profile_zone, "main loop iteration end");
 		OS::get_singleton()->get_main_loop()->iteration_end();
+		ConceptFrameProfiler::end(ConceptFrameProfiler::PHYSICS_TOTAL, cfp_total);
 
 		physics_process_ticks = MAX(physics_process_ticks, OS::get_singleton()->get_ticks_usec() - physics_begin); // keep the largest one for reference
 		physics_process_max = MAX(OS::get_singleton()->get_ticks_usec() - physics_begin, physics_process_max);
@@ -5191,6 +5213,7 @@ bool Main::iteration() {
 	}
 
 	uint64_t process_begin = OS::get_singleton()->get_ticks_usec();
+	ConceptFrameProfiler::frame();
 
 	GodotProfileZoneGrouped(_profile_zone, "process");
 	if (OS::get_singleton()->get_main_loop()->process(process_step * time_scale)) {
@@ -5497,6 +5520,10 @@ void Main::cleanup(bool p_force) {
 	memdelete(packed_data);
 	packed_data = nullptr;
 	memdelete(performance);
+	if (concept_frame_profiler) {
+		memdelete(concept_frame_profiler);
+		concept_frame_profiler = nullptr;
+	}
 	performance = nullptr;
 	memdelete(input_map);
 	input_map = nullptr;

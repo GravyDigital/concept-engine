@@ -34,7 +34,7 @@ The rule for every change: **a project that does not opt in behaves exactly as i
 | Many AI characters | Batched, multithreaded movement and raycasts; a native crowd solver; bulk bone posing; per-object shadow distance; culling feedback; vertex-animation crowds | One call per body, ray and bone |
 | Lighting | SDFGI sampling API (bake SDFGI's look into a lightmap); probe ambient over lightmaps | None |
 | Build | mimalloc, AVX2, LTO and PGO (release template ~4% faster on the CPU than the official one) | SSE4.2, no PGO |
-| Testing | Script and scene checks, JSON logs, GDScript profiler, HTTP inspector, hidden-window rendering | None |
+| Testing | Script and scene checks, JSON logs, GDScript profiler, physics-tick breakdown, HTTP inspector, hidden-window rendering | None |
 
 ## Features
 
@@ -144,6 +144,11 @@ does.
 | `--inspect-write` | Adds set, call and input endpoints to `--inspect`. They need a random token printed at start, and refuse values that would create objects or load files, and dangerous methods. |
 | `--offscreen` | Real rendering with no visible window: it never takes focus or the mouse, and message boxes and native menus never open. Screenshots still work. |
 
+`ConceptFrameProfiler` (an Engine singleton, in every build, off until a script turns it on) splits each physics tick
+into its parts: the interpolation pump, physics sync, scripts' physics process, timers, the physics step and the
+transform flushes, with counts of the transform notifications and render transforms sent. `take()` returns the
+totals since the last call.
+
 With any of these flags, the engine prints `CONCEPT_PIPELINES_SETTLED` once shader pipelines stop compiling, so
 benchmarks can start at a known point.
 
@@ -168,6 +173,7 @@ Put the SDK runtime DLLs next to the executable. They are listed in `PROJECT_HAN
 | `bot_render_test.gd` | Bone posing, culling feedback, shadow distance | `--offscreen` |
 | `crowd_vat_test.gd` | Vertex-animation crowds | `--offscreen` |
 | `crowd_solver_test.gd` | The native crowd solver against its GDScript reference, bit for bit | `--headless` |
+| `frame_profiler_test.gd` | The physics-tick timers and counters, with interpolation off and on | `--headless` |
 
 ```
 godot --headless --path tests/concept --script res://bot_physics_test.gd

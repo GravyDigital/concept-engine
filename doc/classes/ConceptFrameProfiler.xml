@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ConceptFrameProfiler" inherits="Object" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		Concept Engine: splits each physics tick into its parts, with timers and per-node counters.
+	</brief_description>
+	<description>
+		A singleton that times the parts of the main loop's physics tick (and the two per-frame physics interpolation passes) and counts the per-node transform work inside them. Off by default; while off, each timed or counted site costs one branch.
+		Not in stock Godot: reach it with [code]Engine.get_singleton("ConceptFrameProfiler")[/code], which returns [code]null[/code] on stock builds, so a project keeps running on both.
+		[codeblock]
+		var p = Engine.get_singleton("ConceptFrameProfiler") if Engine.has_singleton("ConceptFrameProfiler") else null
+		if p:
+		    p.enabled = true
+		# Later, once a second or so:
+		var d: Dictionary = p.take()
+		var ticks: int = max(d.physics_frames, 1)
+		for section in d.usec:
+		    print("%s %.3f ms/tick" % [section, d.usec[section] / 1000.0 / ticks])
+		[/codeblock]
+		Timed sections ([code]usec[/code], microseconds summed since the last [method take]). The [code]physics_*[/code] ones run once per physics tick, in this order; [code]physics_total[/code] is the whole tick:
+		- [code]physics_prepare_flush[/code], [code]physics_prepare_fti_tick[/code], [code]physics_prepare_rs_tick[/code]: [method SceneTree.iteration_prepare] (transform notification flush, the physics interpolation pump, [method RenderingServer.tick]); only with physics interpolation on.
+		- [code]physics_sync[/code]: the physics servers' sync and flush_queries (body state callbacks into nodes).
+		- [code]physics_scene_flush_start[/code], [code]physics_scene_main_loop[/code] (the physics_frame signal and viewport picking), [code]physics_scene_nodes[/code] (every node's physics process), [code]physics_scene_messages[/code] (group calls and call_deferred), [code]physics_scene_timers[/code] (timers and tweens), [code]physics_scene_flush_end[/code], [code]physics_scene_cleanup[/code] (queue_free and idle callbacks): the parts of the SceneTree's physics process.
+		- [code]physics_navigation[/code]: the navigation servers.
+		- [code]physics_step[/code]: the physics servers' end_sync and step.
+		- [code]physics_step_messages[/code]: the message queue after the step.
+		- [code]physics_end_flush[/code], [code]physics_end_client_interp[/code]: [method SceneTree.iteration_end] with physics interpolation on.
+		- [code]frame_fti_start[/code], [code]frame_fti_end[/code]: once per rendered frame, the two physics interpolation passes in [method SceneTree.process] (count them against [code]frames[/code]).
+		Counters ([code]count[/code]): [code]transform_notifications[/code] (nodes sent [constant Node3D.NOTIFICATION_TRANSFORM_CHANGED]), [code]node3d_propagate[/code] (nodes a changed transform reached), [code]vi_set_transform[/code] (render instance transforms sent on a transform change, interpolation off), [code]vi_set_transform_fti[/code] (render instance transforms sent by interpolation), [code]fti_tick_nodes[/code] (nodes the interpolation pump touched), [code]fti_frame_nodes[/code] (nodes interpolated per frame).
+		Timers are read on the main thread only. A node processed on a thread group adds its time to whichever section the main thread is in.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="reset">
+			<return type="void" />
+			<description>
+				Zeroes every total and counter.
+			</description>
+		</method>
+		<method name="take">
+			<return type="Dictionary" />
+			<description>
+				Returns the totals since the last call (or since [member enabled] was turned on), then zeroes them: [code]{physics_frames, frames, usec: {section: microseconds}, count: {counter: n}}[/code].
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="enabled" type="bool" setter="set_enabled" getter="is_enabled" default="false">
+			Turns the timers and counters on. Turning it on zeroes them.
+		</member>
+	</members>
+</class>

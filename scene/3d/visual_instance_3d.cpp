@@ -34,6 +34,7 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, RenderingServer);
 
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/os/concept_frame_profiler.h"
 #include "core/os/os.h"
 #include "scene/main/scene_tree.h"
 #include "scene/resources/material.h"
@@ -82,6 +83,7 @@ void VisualInstance3D::set_instance_use_identity_transform(bool p_enable) {
 
 void VisualInstance3D::fti_update_servers_xform() {
 	if (!_is_using_identity_transform()) {
+		ConceptFrameProfiler::count(ConceptFrameProfiler::COUNT_VI_SET_TRANSFORM_FTI);
 		RS::get_singleton()->instance_set_transform(get_instance(), _get_cached_global_transform_interpolated());
 	}
 }
@@ -98,6 +100,7 @@ void VisualInstance3D::_notification(int p_what) {
 			// ToDo : Can we turn off notify transform for physics interpolated cases?
 			if (_is_vi_visible() && !(is_inside_tree() && get_tree()->is_physics_interpolation_enabled()) && !_is_using_identity_transform()) {
 				// Physics interpolation global off, always send.
+				ConceptFrameProfiler::count(ConceptFrameProfiler::COUNT_VI_SET_TRANSFORM);
 				RenderingServer::get_singleton()->instance_set_transform(instance, get_global_transform());
 			}
 		} break;

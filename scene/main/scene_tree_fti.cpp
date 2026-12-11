@@ -35,6 +35,7 @@
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/math/transform_interpolator.h"
+#include "core/os/concept_frame_profiler.h"
 #include "core/os/os.h"
 #include "scene/3d/visual_instance_3d.h"
 
@@ -181,6 +182,14 @@ void SceneTreeFTI::tick_update() {
 		// Reset, needs to be marked each tick.
 		s->data.fti_on_tick_property_list = false;
 		s->fti_pump_property();
+	}
+
+	if (ConceptFrameProfiler::enabled) {
+		uint64_t rested = 0;
+		for (uint32_t n = 0; n < prev.size(); n++) {
+			rested += prev[n]->data.fti_on_tick_xform_list ? 0 : 1;
+		}
+		ConceptFrameProfiler::count(ConceptFrameProfiler::COUNT_FTI_TICK_NODES, curr.size() + rested);
 	}
 
 	// Now pump all on the current list.
@@ -583,6 +592,7 @@ void SceneTreeFTI::_update_dirty_nodes(Node *p_node, uint32_t p_current_half_fra
 
 		// Upload to RenderingServer the interpolated global xform.
 		s->fti_update_servers_xform();
+		ConceptFrameProfiler::count(ConceptFrameProfiler::COUNT_FTI_FRAME_NODES);
 
 		// Ensure branches are only processed once on each traversal.
 		s->data.fti_processed = true;
