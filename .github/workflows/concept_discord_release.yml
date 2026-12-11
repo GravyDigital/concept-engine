@@ -1,0 +1,26 @@
+name: 📣 Concept Discord release post
+
+# Posts each published Concept Engine release to the Concept Discord's #github-updates
+# (.github/scripts/discord_release.py). It needs the DISCORD_WEBHOOK_URL secret
+# (Discord: #github-updates → Edit Channel → Integrations → Webhooks → New Webhook → Copy URL;
+# GitHub: Settings → Secrets and variables → Actions → New repository secret).
+# Without the secret the job does nothing. One run is a few seconds on ubuntu.
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: false
+
+      - name: Post the release
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python3 .github/scripts/discord_release.py
