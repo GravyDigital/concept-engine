@@ -31,7 +31,7 @@ The rule for every change: **a project that does not opt in behaves exactly as i
 | Upscaling | DLSS 4.5 Super Resolution, DLAA, FSR 3.1 / FSR 4 | FSR 1.0, FSR 2.2 |
 | Frame generation | DLSS Frame Generation up to 6x, switchable at runtime, free when off | None |
 | Latency | NVIDIA Reflex with PC Latency markers | None |
-| Many AI characters | Batched, multithreaded movement and raycasts; bulk bone posing; per-object shadow distance; culling feedback; vertex-animation crowds | One call per body, ray and bone |
+| Many AI characters | Batched, multithreaded movement and raycasts; a native crowd solver; bulk bone posing; per-object shadow distance; culling feedback; vertex-animation crowds | One call per body, ray and bone |
 | Lighting | SDFGI sampling API (bake SDFGI's look into a lightmap); probe ambient over lightmaps | None |
 | Build | mimalloc, AVX2, LTO and PGO (release template ~4% faster on the CPU than the official one) | SSE4.2, no PGO |
 | Testing | Script and scene checks, JSON logs, GDScript profiler, HTTP inspector, hidden-window rendering | None |
@@ -83,6 +83,7 @@ New calls for games with many bots or NPCs. A project that never calls them pays
 | `RenderingServer.skeleton_set_transforms(skeleton, data)` | Uploads all bones as one render command instead of one per bone. | 0.17 → 0.016 ms |
 | `GeometryInstance3D.shadow_max_distance` | Stops an object casting shadows beyond a distance from the camera (directional, omni, spot). | |
 | `GeometryInstance3D.visibility_feedback`, `is_visible_on_screen()` | The renderer reports whether an object passed frustum and occlusion culling, read without stalling the render thread. Replaces "can the player see this bot?" raycasts. | |
+| `CrowdSolver` | A horde's per-tick array math in C++: neighbour grid, separation, pair push, players' space, obstacles with sliding, bounds and pace, bit for bit what the GDScript version gives. Brains stay in script. | 3,000 bodies: 17.0 → 0.57 ms |
 | `VertexAnimationBaker` | Bakes a skinned character's poses into textures and makes the shader, so distant crowds draw as one MultiMesh per surface, with no skeletons or GPU skinning passes. | 500 instances, one draw per surface |
 
 \* Tests in `tests/concept/`, Ryzen 7800X3D, compared with the stock way of doing the same work.
@@ -166,6 +167,7 @@ Put the SDK runtime DLLs next to the executable. They are listed in `PROJECT_HAN
 | `bot_physics_test.gd` | Batched movement, raycasts and probes | `--headless` |
 | `bot_render_test.gd` | Bone posing, culling feedback, shadow distance | `--offscreen` |
 | `crowd_vat_test.gd` | Vertex-animation crowds | `--offscreen` |
+| `crowd_solver_test.gd` | The native crowd solver against its GDScript reference, bit for bit | `--headless` |
 
 ```
 godot --headless --path tests/concept --script res://bot_physics_test.gd

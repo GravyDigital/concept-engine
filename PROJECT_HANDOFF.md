@@ -288,11 +288,27 @@ run with `--path tests/concept --script res://<test>.gd`. Each prints PASS/FAIL 
   surface: one instanced draw, no Skeleton3D or compute skinning. INSTANCE_CUSTOM r/g = frames A/B, b = blend. Set
   `ArrayMesh.custom_aabb` from the bake and clear `shadow_mesh`. Motion vectors don't include the per-vertex VAT
   motion (fine for distant crowds).
+- **`CrowdSolver`** (`modules/crowd`, added 2026-12-11): the per-tick array math of a script-driven horde, made from
+  script (a RefCounted, never saved in scenes). `build(x, z, live, pair_radius, separation_radius)` buckets the living
+  bodies into a grid, finds each close pair once and sums the soft separation; `settle(...)` after the brains have
+  stepped does the pair push, the players' space, round obstacles with sliding (`set_obstacles`), the square bounds
+  and the eased pace; `candidates(pos, r)` is the grid's cell walk for area queries. Single-threaded on purpose: at a
+  few thousand bodies it is well under a millisecond, less than the cost of handing it to worker threads. It is a
+  bit-for-bit port of Horde's `EnemyManager` tick (doubles for intermediates, float32 where the script stores into a
+  PackedFloat32Array, the same pair order, the global RNG for the coincident-body nudge), so a game switching to it
+  gets the same crowd. Horde's wiring is kept in `D:\Projects\soluxos-horde\local\native_crowd\` (not applied: Horde
+  still runs on stock 4.8). Test: `crowd_solver_test.gd` (headless).
 
 Measured by the tests (dev editor build, Ryzen 7800X3D, 65 bodies / 2000 rays / 100 skeletons × 20 bones):
 `move_and_slide_batch` 125 µs vs 352 µs serial (identical results over 240 frames); `intersect_rays` 0.29-0.44 ms vs
 3.0-3.5 ms; `test_move_batch` 83 vs 180 µs; `set_bone_poses` + update 0.33 vs 1.04 ms; `skeleton_set_transforms`
 0.016 vs 0.170 ms. ConceptTest doesn't use any of them yet (its bots are in `native/tungsten_native`).
+
+`CrowdSolver` (2026-12-11, editor build with `lto=none`, Ryzen 7800X3D): `crowd_solver_test.gd` matches its GDScript
+reference bit for bit over 240 ticks of 900 bodies (pairs, separation, positions, pace, candidates), and build +
+settle for 3,000 bodies takes 573 µs against 16,980 µs in GDScript (30x). In Horde (`--bench --spawn=goblin:N`, the
+whole horde tick, brains included, script vs native): 300 bodies 5.1 vs 3.1 ms, 1000 18.3 vs 9.2 ms, 2000 36 vs 13 ms;
+`--crowd-parity` over a 60 s peak-time fight (939 ragdolls, walls rising and falling) found 0 differences.
 
 ## 4. Removed in the 2026-12-08 review (do not bring back without an A/B benchmark and a visual check)
 - **Changes to stock defaults:**

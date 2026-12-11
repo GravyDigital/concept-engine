@@ -1,0 +1,141 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="CrowdSolver" inherits="RefCounted" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Concept Engine: the per-tick array math of a script-driven horde (neighbour grid, separation, pair push, obstacles, bounds).
+	</brief_description>
+	<description>
+		For games that keep many walking bodies (a horde, a crowd) in flat arrays and step them from script each physics tick. The brains (targeting, attacks, timers) stay in script; the array math moves here as two calls a tick:
+		[b]1.[/b] After copying positions out of the bodies, [method build] buckets the living bodies into a grid, finds every close pair once, and sums each body's soft separation from its neighbours ([method get_separation_x], [method get_separation_z]).
+		[b]2.[/b] After the brains have stepped, [method settle] pushes each overlapping pair apart, keeps bodies out of the players' space, out of round obstacles (sliding round them the way they lean) and inside a square arena, and eases each body's measured pace. Read the results with [method get_x], [method get_z] and [method get_pace].
+		Between ticks, [method candidates] returns the bodies in the grid cells a circle touches, for area queries (hits, auras); test their exact distances in script.
+		The math matches the equivalent GDScript step for step (doubles for intermediates, float32 wherever such a script stores into a [PackedFloat32Array]), so switching a game from its script version to this one gives the same positions. A project that never creates a [CrowdSolver] pays nothing, and the class is never saved into scenes. Check [code]ClassDB.class_exists("CrowdSolver")[/code] to keep a script fallback for stock Godot.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="build">
+			<return type="void" />
+			<param index="0" name="x" type="PackedFloat32Array" />
+			<param index="1" name="z" type="PackedFloat32Array" />
+			<param index="2" name="live" type="PackedByteArray" />
+			<param index="3" name="pair_radius" type="float" />
+			<param index="4" name="separation_radius" type="float" />
+			<description>
+				Buckets every body whose [param live] byte is non-zero into a grid of cells [param pair_radius] wide, finds every pair of them closer than [param pair_radius] (each pair once), and sums the soft separation of the pairs closer than [param separation_radius]. Two bodies on exactly the same spot get a random nudge from the global random number generator, as [method @GlobalScope.randf] would give. All arrays must be the same size.
+			</description>
+		</method>
+		<method name="candidates" qualifiers="const">
+			<return type="PackedInt32Array" />
+			<param index="0" name="position" type="Vector3" />
+			<param index="1" name="radius" type="float" />
+			<description>
+				The indices of the living bodies, from the last [method build], in the grid cells the square around [param position] (flat, X and Z) with half-size [param radius] touches, in scan order (X, then Z, then body order within a cell). They are candidates only: test their distances yourself.
+			</description>
+		</method>
+		<method name="get_obstacle_cell_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many obstacle grid cells hold at least one obstacle.
+			</description>
+		</method>
+		<method name="get_pace" qualifiers="const">
+			<return type="PackedFloat64Array" />
+			<description>
+				Each body's measured pace after the last [method settle].
+			</description>
+		</method>
+		<method name="get_pair_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many close pairs the last [method build] found.
+			</description>
+		</method>
+		<method name="get_pair_radius" qualifiers="const">
+			<return type="float" />
+			<description>
+				The cell size and pair distance of the last [method build].
+			</description>
+		</method>
+		<method name="get_pairs" qualifiers="const">
+			<return type="PackedInt32Array" />
+			<description>
+				The close pairs of the last [method build], as body index pairs ([code]i, j, i, j...[/code]).
+			</description>
+		</method>
+		<method name="get_separation_x" qualifiers="const">
+			<return type="PackedFloat32Array" />
+			<description>
+				Each body's soft separation along X from the last [method build] (not yet scaled by any strength).
+			</description>
+		</method>
+		<method name="get_separation_z" qualifiers="const">
+			<return type="PackedFloat32Array" />
+			<description>
+				Each body's soft separation along Z from the last [method build].
+			</description>
+		</method>
+		<method name="get_x" qualifiers="const">
+			<return type="PackedFloat64Array" />
+			<description>
+				Each body's X position after the last [method settle], at full precision.
+			</description>
+		</method>
+		<method name="get_z" qualifiers="const">
+			<return type="PackedFloat64Array" />
+			<description>
+				Each body's Z position after the last [method settle], at full precision.
+			</description>
+		</method>
+		<method name="set_obstacles">
+			<return type="void" />
+			<param index="0" name="circles" type="PackedVector3Array" />
+			<param index="1" name="cell_size" type="float" />
+			<param index="2" name="margin" type="float" />
+			<description>
+				Sets the round obstacles, each [code]Vector3(x, z, radius)[/code]. Each goes in every cell of a grid [param cell_size] wide that its circle, grown by [param margin], touches; [method settle] checks a body only against the obstacles in its own cell, in the order given. Call it again whenever obstacles are added or removed.
+			</description>
+		</method>
+		<method name="settle">
+			<return type="void" />
+			<param index="0" name="x" type="PackedFloat32Array" />
+			<param index="1" name="z" type="PackedFloat32Array" />
+			<param index="2" name="radius" type="PackedFloat32Array" />
+			<param index="3" name="live" type="PackedByteArray" />
+			<param index="4" name="active" type="PackedByteArray" />
+			<param index="5" name="vel_x" type="PackedFloat32Array" />
+			<param index="6" name="vel_z" type="PackedFloat32Array" />
+			<param index="7" name="side" type="PackedFloat64Array" />
+			<param index="8" name="start_x" type="PackedFloat32Array" />
+			<param index="9" name="start_z" type="PackedFloat32Array" />
+			<param index="10" name="pace" type="PackedFloat64Array" />
+			<param index="11" name="players" type="PackedVector3Array" />
+			<param index="12" name="delta" type="float" />
+			<description>
+				Settles the bodies after their step: each pair from the last [method build] closer than [member touch_share] of their radii summed pushes itself apart by [member push_share] of the overlap (pairs one after another); then each [param active] body is kept [member player_room] plus its radius from every player in [param players] (when [param live]), moved out of the obstacles in its cell (a body walking into one slides round it by [member obstacle_slide] of how far it pressed in, the way its velocity leans, or towards [param side] when dead on), and clamped to [member bounds]. Its pace eases by [member pace_ease] towards the distance from [param start_x], [param start_z] over [param delta], capped at [member pace_max]. Inactive bodies keep their position and pace. Every array must be the same size as in [method build].
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="bounds" type="float" setter="set_bounds" getter="get_bounds" default="58.0">
+			Half-size of the square arena the bodies are kept inside (X and Z).
+		</member>
+		<member name="obstacle_slide" type="float" setter="set_obstacle_slide" getter="get_obstacle_slide" default="0.9">
+			A body walking into an obstacle slides round it by this share of how far it pressed in.
+		</member>
+		<member name="pace_ease" type="float" setter="set_pace_ease" getter="get_pace_ease" default="0.15">
+			How quickly a body's pace follows its real speed, as a share per tick.
+		</member>
+		<member name="pace_max" type="float" setter="set_pace_max" getter="get_pace_max" default="12.0">
+			The fastest pace measured.
+		</member>
+		<member name="player_room" type="float" setter="set_player_room" getter="get_player_room" default="0.55">
+			The space kept round each player, added to a body's radius.
+		</member>
+		<member name="push_share" type="float" setter="set_push_share" getter="get_push_share" default="0.4">
+			Each body of an overlapping pair moves this share of the overlap apart per tick.
+		</member>
+		<member name="touch_share" type="float" setter="set_touch_share" getter="get_touch_share" default="0.9">
+			Two bodies overlap when they are closer than this share of their radii summed.
+		</member>
+	</members>
+</class>
