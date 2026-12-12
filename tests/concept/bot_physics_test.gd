@@ -17,7 +17,8 @@
 # (positions and velocities within 1e-4, floor/wall/ceiling flags and slide counts exactly). The bots are kept
 # apart and their parent node is rotated and offset, so the transform round trip through it is tested too.
 # Then intersect_rays() is checked against intersect_ray() ray by ray, and test_move_batch() against
-# test_move(), with timings. Prints one PASS/FAIL line per check and exits 0 when everything passed, else 1.
+# test_move(), with timings. Last, both batch calls get an array holding a freed body: it must be skipped, and a new
+# body that took over its memory must not be touched (the two errors this prints are expected). Prints one PASS/FAIL line per check and exits 0 when everything passed, else 1.
 # The new APIs are called through ClassDB/call() so the script still parses on stock Godot and fails there
 # with a clear message instead of a parse error.
 extends SceneTree
@@ -250,6 +251,7 @@ func _physics_process(delta: float) -> bool:
 	_finish_movement()
 	_test_rays()
 	_test_move_batch()
+	_test_freed_elements()
 	print("%d checks, %d failed" % [checks, failures])
 	quit(0 if failures == 0 else 1)
 	return true
@@ -411,3 +413,51 @@ func _test_move_batch() -> void:
 	if not bad.is_empty():
 		print("      first mismatch: ", bad)
 	_check(ok, "test_move_batch matches test_move for %d probes" % list.size())
+
+
+# A script frees a bot before pruning its array: the batch calls must skip the freed element (an error, no crash)
+# and must not act on a new body that reuses the freed one's memory.
+func _test_freed_elements() -> void:
+	var parent: Node = worlds[0]
+	var bodies: Array[CharacterBody3D] = []
+	for i in 6:
+		var b := CharacterBody3D.new()
+		parent.add_child(b)
+		b.global_position = Vector3(i * 3.0, 50.0, 200.0)
+		b.velocity = Vector3(0, -1, 0)
+		bodies.append(b)
+	# Both arrays are filled before the free: GDScript refuses to append a freed object to a typed array.
+	var probes: Array[PhysicsBody3D] = []
+	for b in bodies:
+		probes.append(b)
+	bodies[2].free()
+	var marker := Vector3(-500, -500, -500)
+	var squatters: Array[CharacterBody3D] = []
+	for i in 200:
+		var c := CharacterBody3D.new()
+		c.position = marker
+		c.velocity = Vector3(5, 5, 5)
+		squatters.append(c)
+	ClassDB.class_call_static("CharacterBody3D", "move_and_slide_batch", bodies)
+	var motions := PackedVector3Array()
+	motions.resize(probes.size())
+	motions.fill(Vector3(0, -1, 0))
+	var out: PackedFloat32Array = ClassDB.class_call_static("PhysicsBody3D", "test_move_batch", probes, PackedVector3Array(), motions)
+	var touched := 0
+	for c in squatters:
+		if c.position != marker:
+			touched += 1
+		c.free()
+	var others_moved := true
+	for i in bodies.size():
+		if i != 2 and bodies[i].global_position.y >= 50.0:
+			others_moved = false
+	var freed_zero := out.size() == probes.size() * 12
+	if freed_zero:
+		for f in 12:
+			if out[2 * 12 + f] != 0.0:
+				freed_zero = false
+	for i in bodies.size():
+		if i != 2:
+			bodies[i].free()
+	_check(touched == 0 and others_moved and freed_zero, "a freed body in the batch arrays is skipped (%d other bodies touched, the rest moved: %s, its test_move_batch result empty: %s)" % [touched, others_moved, freed_zero])

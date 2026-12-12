@@ -522,7 +522,9 @@ bool _holds_object(const Variant &p_value, int p_depth = 0) {
 			return true;
 		case Variant::ARRAY: {
 			const Array a = p_value;
-			if (a.get_typed_script() != Variant()) {
+			// By the builtin type: get_typed_script() of an untyped array is a null Object, which C++ != calls
+			// different from Variant() (that refused every /call argument list).
+			if (a.get_typed_builtin() == Variant::OBJECT) {
 				return true;
 			}
 			for (int i = 0; i < a.size(); i++) {
@@ -534,7 +536,7 @@ bool _holds_object(const Variant &p_value, int p_depth = 0) {
 		}
 		case Variant::DICTIONARY: {
 			const Dictionary d = p_value;
-			if (d.get_typed_key_script() != Variant() || d.get_typed_value_script() != Variant()) {
+			if (d.get_typed_key_builtin() == Variant::OBJECT || d.get_typed_value_builtin() == Variant::OBJECT) {
 				return true;
 			}
 			for (const KeyValue<Variant, Variant> &kv : d) {
@@ -573,9 +575,26 @@ bool _parse_value(const String &p_text, Variant &r_value, String &r_error) {
 	return true;
 }
 
+// True when a property name or property path (set_indexed's "a:b:c", or "node/path:prop") names the script anywhere.
+bool _names_script(const String &p_property) {
+	const Vector<String> parts = p_property.replace_char('/', ':').split(":");
+	for (const String &part : parts) {
+		if (part.strip_edges() == "script") {
+			return true;
+		}
+	}
+	return false;
+}
+
 // Methods /call refuses: they free nodes (the root too, which crashes the game), swap scripts (which runs any code),
 // or call another method or property by name, which would get around this list.
 bool _method_refused(const String &p_method, const Array &p_args) {
+	// Any notification by number: NOTIFICATION_PREDELETE through notify_thread_safe() deletes a node's children, and
+	// EXIT_TREE or READY sent by hand corrupt its state. Covers notification, notify_thread_safe,
+	// notify_deferred_thread_group and propagate_notification; propagate_call calls methods by name.
+	if (p_method.begins_with("notif") || p_method.begins_with("propagate_")) {
+		return true;
+	}
 	static const char *const REFUSED[] = {
 		"free", "queue_free", "set_script", "notification", "propagate_notification",
 		"call", "callv", "call_deferred", "call_deferredv", "call_thread_safe", "call_deferred_thread_group", "propagate_call",
@@ -588,7 +607,7 @@ bool _method_refused(const String &p_method, const Array &p_args) {
 	}
 	// The set family is allowed, except on the script (/set refuses it the same way).
 	if (p_method == "set" || p_method == "set_deferred" || p_method == "set_thread_safe" || p_method == "set_deferred_thread_group" || p_method == "set_indexed") {
-		return p_args.is_empty() || String(p_args[0]).get_slicec(':', 0).strip_edges() == "script";
+		return p_args.is_empty() || _names_script(String(p_args[0]));
 	}
 	return false;
 }
@@ -606,7 +625,7 @@ Variant _set(const Dictionary &p_query) {
 		d["error"] = "give /set?path=/root/...&prop=name&value=<Godot text value>";
 		return d;
 	}
-	if (prop.get_slicec(':', 0).strip_edges() == "script") {
+	if (_names_script(prop)) {
 		d["error"] = "the script can't be set through the inspector";
 		return d;
 	}
@@ -809,8 +828,8 @@ String _answer(const String &p_request) {
 													  "Each needs &token=<token> (or an X-Inspect-Token header): the token printed at start "
 													  "and saved as inspect_token.txt in inspect_dir. Values may not create objects or load "
 													  "resources (Object(...), Resource(...)); /set refuses prop=script; /call refuses free, "
-													  "queue_free, set_script, notification, call/callv/call_deferred and the like, "
-													  "emit_signal, connect, rpc, and set/set_deferred on script.")
+													  "queue_free, set_script, every notif*/propagate_* method, call/callv/call_deferred and the "
+													  "like, emit_signal, connect, rpc, and the set family on any path that names script.")
 											 : String("off (start with --inspect-write)");
 		d["inspect_dir"] = _inspect_dir_abs();
 		d["offscreen"] = offscreen;

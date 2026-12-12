@@ -127,7 +127,11 @@ DLLs, a stereo viewport, or the Mobile/Compatibility renderer. DLSS/FSR 3 viewpo
   - `RenderingContextDriverVulkan` adds Streamline's instance extensions.
   - `RenderingDeviceDriverVulkan` adds its device extensions and the `timelineSemaphore` feature when
     Streamline needs it. It also calls `post_vulkan_device_init()` → `slSetVulkanInfo`.
-  - It swaps the five swapchain functions for Streamline's proxies, so `presentCommon` runs every frame.
+  - It takes Streamline's proxies for the five swapchain functions and uses them for the main window's swapchain only
+    (`_swap_chain_functions()`), so `presentCommon` runs every frame. Every other window's swapchain (native popups,
+    a second `Window`) keeps the loader's functions. When one present holds the main window and other windows,
+    `_queue_present()` splits it: the others go to the loader in one call, the main window to Streamline alone, each
+    waiting on its own present semaphore (DLSS frame generation handles a single swapchain).
   - Only the first (main) device binds. RenderingDevices created later never do.
 - **Frames:**
   - `Main::iteration()` calls `begin_frame()`: a new frame token, plus Reflex sleep and SIMULATION_START when Reflex is on.
@@ -168,8 +172,21 @@ DLLs, a stereo viewport, or the Mobile/Compatibility renderer. DLSS/FSR 3 viewpo
   no DLSS evaluate for 3 frames (FSR, a menu) it stops and unloads, and comes back with DLSS. It rides on one DLSS view,
   chosen from the last frame's candidates: the main window's root view if it has DLSS, otherwise the largest DLSS
   SubViewport (ConceptTest draws its world in a full-screen SubViewport, `WorldView`; a scope camera's smaller one
-  never takes it). Views in other windows never do. The swapchain hooks act only on the main
-  window's swapchain, so popups and secondary windows don't touch it. Freeing the viewport that carries it (a quality
+  never takes it). Views in other windows never do. The swapchain proxies are used only for
+  the main window's swapchain (create, images, acquire, present, destroy), so popups and secondary windows never go
+  through them. (Before 2026-12-12 every swapchain did: with frame generation on, a native popup's swapchain couldn't be
+  created at all, `VkResult -3` every frame.) **NVIDIA driver workaround (exit crash):** once DLSS-G has been loaded
+  in a run, a native window opened later (a popup with `embed_subwindows=false`, a second `Window`) makes the
+  driver's `vkDestroyDevice` crash at exit (`nvoglv64.dll`, RTX 5080, driver 621.24). It happens even if the window
+  closed long before, if its swapchain was never presented, if frame generation was off by then, and with
+  `slShutdown` skipped or Streamline's DLLs kept loaded, so it isn't the shutdown order. Reflex alone doesn't do it.
+  The Vulkan driver sets `skip_device_destroy` when any other window's swapchain is made after DLSS-G first loaded
+  (`StreamlineManager::was_frame_generation_loaded()`, which stays true for the rest of the run). In that case its
+  destructor frees everything on the device but leaves the `VkDevice` itself for the OS to free at exit, with a
+  verbose line saying so. This covers only the main device, the one Streamline is bound to, and it lives until exit.
+  Without DLSS-G, or with no second native window, the device is destroyed as on stock. The check is a little
+  broader than the crash: a window opened before DLSS-G loaded and only resized since didn't crash, but it is
+  still covered. ConceptTest embeds its subwindows, so it never makes a second swapchain. Freeing the viewport that carries it (a quality
   or scale change) stops it at once. A failed DLSS-G load or unload turns frame generation off for the rest of the
   run. Reflex is forced on while DLSS-G is loaded. Depth and motion vectors are tagged `eOnlyValidNow` while it runs. A real swapchain re-creation
   (resize) turns it off first; the retries of a minimized window don't.
@@ -202,9 +219,11 @@ was shut down after the swapchains, crashed in `sl.common` and wrote a minidump 
 - `RenderingDevice::shutdown_external_sdks()` waits for every frame, begins a new one (`screen_free` and
   `finalize` still record after it), then calls `RenderingDeviceDriver::shutdown_external_sdks()`.
 - The Vulkan driver shuts down FidelityFX, then Streamline. Each waits for the device to go idle first.
-- It then puts the loader's five swapchain functions back, so `screen_free` doesn't call into the unloaded
-  interposer.
+- It then stops using Streamline's swapchain proxies (`device_functions` always keeps the loader's own), so
+  `screen_free` doesn't call into the unloaded interposer.
 - `RenderingDevice::finalize()` and the driver's destructor make the same call, as a fallback.
+- After DLSS-G has been loaded and a second native window opened, the main `VkDevice` is not destroyed at exit
+  (NVIDIA driver crash workaround, see `modules/streamline` above).
 - `RenderingDeviceDriver::has_external_sdks()` (new virtual, `false` by default) says whether anything is bound.
   When nothing is, `shutdown_external_sdks()` returns at once, so a stock project's exit takes the stock path.
 
@@ -247,7 +266,10 @@ Before this, DLSS reported "not enabled" and stayed off.
   `tools/bake/gi_capture_driver.gd` there). With it off, the renderer is stock. With it on:
   - **Main pass:** a lightmapped surface takes a reflection probe's ambient over its lightmap, the way an
     unlightmapped one takes it over the environment and GI (`scene_forward_clustered.glsl`, the
-    `#else` of `#if !defined(USE_LIGHTMAP)` after the reflection loop; scene flag `LIGHTMAP_PROBE_AMBIENT`, bit 9).
+    `#elif defined(LIGHTMAP_PROBE_AMBIENT)` of `#if !defined(USE_LIGHTMAP)` after the reflection loop). The setting
+    adds the shader define `LIGHTMAP_PROBE_AMBIENT` (`render_forward_clustered.cpp`, with the other scene-shader
+    defines), so with it off the scene shader compiles exactly as stock: no extra probe-ambient fetch on lightmapped
+    surfaces.
     Stock skips probe ambient on lightmapped surfaces.
   - **Reflection probe captures:** a lightmapped surface is lit by the environment's ambient, not its lightmap,
     because a probe capture has no GI buffers and an unlightmapped surface gets the environment there (scene flag
@@ -294,7 +316,9 @@ run with `--path tests/concept --script res://<test>.gd`. Each prints PASS/FAIL 
   `move_and_slide()` on each body (bodies see each other where they were before the batch, which is also what serial
   calls see on Jolt, whose kinematic moves apply at the next step). Parallel only on Jolt, with ≥ 4 bodies, on the
   main thread, without `physics/3d/run_on_separate_thread`, and while the space isn't stepping; otherwise serial.
-  `NOTIFICATION_TRANSFORM_CHANGED` comes once per body. Stock `move_and_slide()` is split into begin/solve/end with
+  `NOTIFICATION_TRANSFORM_CHANGED` comes once per body. A null or freed element (a bot freed before the script
+  pruned its array) is skipped with an error: elements are read with `get_validated_object()`, never the raw pointer
+  (`test_move_batch` the same; `bot_physics_test.gd` checks it). Stock `move_and_slide()` is split into begin/solve/end with
   `_motion_*` transform helpers; with no batch running they call the stock functions in the stock order.
   Hooks: `PhysicsServer3D::begin_parallel_queries(RID)` and `PhysicsDirectSpaceState3D::begin_parallel_queries()`
   (C++ only, default "no"), implemented by Jolt, forwarded by `PhysicsServer3DWrapMT` only without a physics thread.
@@ -529,7 +553,7 @@ templates compile empty stubs. Each one is off unless its flag is given.
 | `--profile-gdscript-frames <file>` | Per frame: the 5 functions with the most self time, as CSV `frame,process_ms,script_ms,rank,self_ms,total_ms,calls,function`. Frames where no script ran are left out. `script_ms` sums the script functions' self time; rows for native calls (`Class.method`) are part of their caller's time and aren't added again. `process_ms` is only the `_process` step, so frames where scripts ran elsewhere (frame 1 holds all of start-up, scene loads, physics) can show `script_ms` above it. Shows a single slow frame that the totals hide. Can be used with or without `--profile-gdscript`. |
 | `--inspect <port>` | A read-only HTTP/JSON server on 127.0.0.1, polled on the main thread. Endpoints: `/perf`, `/tree?root=&depth=`, `/node?path=` (arrays over 64 elements are summarised), `/gpu` (turns on render-time measurement per viewport), `/errors` (the last 200, also kept without `--log-json`), `/screenshot?name=<file.png>` (saved in the inspect folder; `path=` is accepted only inside it), `/help`. Requests must carry `Host: 127.0.0.1:<port>` or `localhost:<port>` and no `Origin` header, so a web page can't reach it (DNS rebinding). Replies are sent without blocking the main thread. |
 | `--inspect-dir <dir>` | Folder for `/screenshot`. Default: `user://inspect`. |
-| `--inspect-write` | With `--inspect`: adds `/set?path=&prop=&value=`, `/call?path=&method=&args=[...]` and `/input?action=\|key=\|mouse_motion=dx,dy\|mouse_button=N[&pressed=0/1]`. Values are in Godot's text format (`5`, `true`, `Vector3(1, 2, 3)`, `"text"`); anything that doesn't parse is a string. Input goes through `Input.parse_input_event`, so it needs no focus. Without the flag these endpoints answer with an error. Same Host/Origin checks as the rest. **Token:** a random token is printed at start and written to `inspect_token.txt` in the inspect folder; the three write endpoints need it (`&token=` or an `X-Inspect-Token` header). Values that would build an Object or load a Resource (`Object(`, `Resource(`, `SubResource(`, `ExtResource(`) are refused, as are `prop=script` and the methods `free`, `queue_free`, `set_script`, `notification`, the call/rpc/emit/connect families. |
+| `--inspect-write` | With `--inspect`: adds `/set?path=&prop=&value=`, `/call?path=&method=&args=[...]` and `/input?action=\|key=\|mouse_motion=dx,dy\|mouse_button=N[&pressed=0/1]`. Values are in Godot's text format (`5`, `true`, `Vector3(1, 2, 3)`, `"text"`); anything that doesn't parse is a string. Input goes through `Input.parse_input_event`, so it needs no focus. Without the flag these endpoints answer with an error. Same Host/Origin checks as the rest. **Token:** a random token is printed at start and written to `inspect_token.txt` in the inspect folder; the three write endpoints need it (`&token=` or an `X-Inspect-Token` header). Values that would build an Object or load a Resource (`Object(`, `Resource(`, `SubResource(`, `ExtResource(`) are refused, as are a `prop` or set-family path that names `script` anywhere (`:script`, `a:script`), and the methods `free`, `queue_free`, `set_script`, every `notif*` and `propagate_*` method (`notify_thread_safe(1)` is PREDELETE, which deletes a node's children), and the call/rpc/emit/connect families. The list is a guard against mistakes; the token is what keeps others out. |
 | `/wait` (always on with `--inspect`) | `/wait?frames=N` answers after N more frames; `/wait?settled=1` answers once pipelines have settled (below); `timeout_frames` (default 3600). Lets a tool do "send input, wait 30 frames, screenshot". |
 | `--offscreen` | Real rendering with no visible window. See below. Native popup menus are turned off (PopupMenu uses Godot's own), and `OS.alert()` prints instead of opening a message box. |
 

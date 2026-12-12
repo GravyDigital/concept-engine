@@ -48,11 +48,10 @@ public:
 	};
 
 private:
-	// Concept Engine (DLSS frame generation): each surface's window, and Streamline's vkCreateWin32SurfaceKHR once
-	// frame generation is usable (nullptr before and without it).
+	// Concept Engine (DLSS frame generation): each surface's window, so streamline_surfaces_rebind() can re-make the
+	// main window's surface through Streamline's vkCreateWin32SurfaceKHR (p_create_fn; nullptr is the loader's).
 	HashMap<Surface *, WindowPlatformData> surface_windows;
-	void *streamline_create_surface_fn = nullptr;
-	VkSurfaceKHR _create_win32_surface(const WindowPlatformData &p_wpd);
+	VkSurfaceKHR _create_win32_surface(const WindowPlatformData &p_wpd, void *p_create_fn);
 
 protected:
 	SurfaceID surface_create(const void *p_platform_data) override final;

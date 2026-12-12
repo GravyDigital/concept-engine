@@ -801,11 +801,12 @@ void CharacterBody3D::move_and_slide_batch(const TypedArray<CharacterBody3D> &p_
 	// Parallel needs every body valid and present once: two workers must never move the same body.
 	bool parallel = true;
 	for (int i = 0; i < count; i++) {
-		CharacterBody3D *body = Object::cast_to<CharacterBody3D>(p_bodies[i]);
+		// A freed body still sits in a script's array: get_validated_object() turns it into null (skipped).
+		CharacterBody3D *body = Object::cast_to<CharacterBody3D>(p_bodies[i].get_validated_object());
 		bodies[i] = body;
 		physics_bodies[i] = body;
 		if (body == nullptr) {
-			ERR_PRINT(vformat("move_and_slide_batch: element %d is not a CharacterBody3D; it is skipped.", i));
+			ERR_PRINT(vformat("move_and_slide_batch: element %d is null, freed or not a CharacterBody3D; it is skipped.", i));
 			parallel = false;
 			continue;
 		}

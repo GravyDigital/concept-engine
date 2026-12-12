@@ -274,11 +274,12 @@ PackedFloat32Array PhysicsBody3D::test_move_batch(const TypedArray<PhysicsBody3D
 	collided.resize(count);
 	bool all_valid = true;
 	for (int i = 0; i < count; i++) {
-		PhysicsBody3D *body = Object::cast_to<PhysicsBody3D>(p_bodies[i]);
+		// A freed body still sits in a script's array: get_validated_object() turns it into null (skipped).
+		PhysicsBody3D *body = Object::cast_to<PhysicsBody3D>(p_bodies[i].get_validated_object());
 		bodies[i] = body;
 		collided[i] = 0;
 		if (body == nullptr || !body->is_inside_tree()) {
-			ERR_PRINT(vformat("test_move_batch: body %d is null or not inside the tree; its result is left empty.", i));
+			ERR_PRINT(vformat("test_move_batch: body %d is null, freed or not inside the tree; its result is left empty.", i));
 			all_valid = false;
 			continue;
 		}

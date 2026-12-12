@@ -1742,9 +1742,11 @@ void fragment_shader(in SceneData scene_data) {
 	indirect_specular_light = mix(indirect_specular_light, custom_radiance.rgb, custom_radiance.a);
 #endif
 
+#if !defined(USE_LIGHTMAP) || defined(LIGHTMAP_PROBE_AMBIENT)
 #ifdef USE_LIGHTMAP
-	// Concept Engine (rendering/lightmapping/reflection_probe_ambient): in a reflection probe's capture a lightmapped
-	// surface takes the environment's ambient, as an unlightmapped one does there, in place of its lightmap.
+	// Concept Engine (rendering/lightmapping/reflection_probe_ambient; LIGHTMAP_PROBE_AMBIENT is defined only when it
+	// is on, so a project without it compiles the stock shader): in a reflection probe's capture a lightmapped surface
+	// takes the environment's ambient, as an unlightmapped one does there, in place of its lightmap.
 	if (bool(scene_data.flags & SCENE_DATA_FLAGS_LIGHTMAP_PROBE_PASS_ENV))
 #endif
 	//lightmap overrides everything
@@ -1766,7 +1768,7 @@ void fragment_shader(in SceneData scene_data) {
 			ambient_light = mix(ambient_light, cubemap_ambient * scene_data.ambient_light_color_energy.a, scene_data.ambient_color_sky_mix);
 		}
 	}
-// (Concept Engine: was #endif // USE_LIGHTMAP)
+#endif // !USE_LIGHTMAP || LIGHTMAP_PROBE_AMBIENT
 #if defined(CUSTOM_IRRADIANCE_USED)
 	ambient_light = mix(ambient_light, custom_irradiance.rgb, custom_irradiance.a);
 #endif
@@ -1839,7 +1841,11 @@ void fragment_shader(in SceneData scene_data) {
 								 c[4] * lightmap_captures.data[index].sh[8].rgb * (wnormal.x * wnormal.x - wnormal.y * wnormal.y)) *
 				scene_data.IBL_exposure_normalization;
 
+#ifdef LIGHTMAP_PROBE_AMBIENT
 	} else if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_LIGHTMAP) && !bool(scene_data.flags & SCENE_DATA_FLAGS_LIGHTMAP_PROBE_PASS_ENV)) { // has actual lightmap (not in a probe's capture with reflection_probe_ambient)
+#else
+	} else if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_LIGHTMAP)) { // has actual lightmap
+#endif
 		bool uses_sh = bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_SH_LIGHTMAP);
 		uint ofs = instances.data[instance_index].gi_offset & 0xFFFF;
 		uint slice = instances.data[instance_index].gi_offset >> 16;
@@ -2205,10 +2211,11 @@ void fragment_shader(in SceneData scene_data) {
 		if (ambient_accum.a > 0.0) {
 			ambient_light = ambient_accum.rgb;
 		}
-#else
-		// Concept Engine (rendering/lightmapping/reflection_probe_ambient, off by default): a lightmapped surface takes a
-		// reflection probe's ambient over its lightmap, as an unlightmapped one takes it over the environment and GI.
-		if (bool(scene_data.flags & SCENE_DATA_FLAGS_LIGHTMAP_PROBE_AMBIENT) && ambient_accum.a > 0.0) {
+#elif defined(LIGHTMAP_PROBE_AMBIENT)
+		// Concept Engine (rendering/lightmapping/reflection_probe_ambient, off by default; only compiled in when on): a
+		// lightmapped surface takes a reflection probe's ambient over its lightmap, as an unlightmapped one takes it
+		// over the environment and GI.
+		if (ambient_accum.a > 0.0) {
 			ambient_light = ambient_accum.rgb;
 		}
 #endif

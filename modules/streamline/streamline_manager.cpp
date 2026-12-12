@@ -612,6 +612,7 @@ void StreamlineManager::swapchain_before_create() {
 		if (res == sl::Result::eOk) {
 			fg_loaded = load;
 			if (load) {
+				fg_loaded_once = true;
 				auto p_get_fn = reinterpret_cast<PFun_slGetFeatureFunction *>(fn_slGetFeatureFunction);
 				p_get_fn(sl::kFeatureDLSS_G, "slDLSSGSetOptions", fn_slDLSSGSetOptions);
 				p_get_fn(sl::kFeatureDLSS_G, "slDLSSGGetState", fn_slDLSSGGetState);

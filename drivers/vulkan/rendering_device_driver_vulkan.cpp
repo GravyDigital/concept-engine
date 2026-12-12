@@ -1523,17 +1523,14 @@ void RenderingDeviceDriverVulkan::_initialize_upscaler_sdks() {
 			PFN_vkAcquireNextImageKHR acquire = PFN_vkAcquireNextImageKHR(sl->get_device_proc_proxy(vk_device, "vkAcquireNextImageKHR"));
 			PFN_vkQueuePresentKHR present = PFN_vkQueuePresentKHR(sl->get_device_proc_proxy(vk_device, "vkQueuePresentKHR"));
 			if (create_swapchain && destroy_swapchain && get_images && acquire && present) {
-				original_create_swapchain = device_functions.CreateSwapchainKHR;
-				original_destroy_swapchain = device_functions.DestroySwapchainKHR;
-				original_get_swapchain_images = device_functions.GetSwapchainImagesKHR;
-				original_acquire_next_image = device_functions.AcquireNextImageKHR;
-				original_queue_present = device_functions.QueuePresentKHR;
+				// Only the main window's swapchain goes through these (_swap_chain_functions()); every other window's
+				// keeps the loader's functions in device_functions, so DLSS frame generation sees one swapchain.
+				sl_create_swapchain = create_swapchain;
+				sl_destroy_swapchain = destroy_swapchain;
+				sl_get_swapchain_images = get_images;
+				sl_acquire_next_image = acquire;
+				sl_queue_present = present;
 				swapchain_functions_hooked = true;
-				device_functions.CreateSwapchainKHR = create_swapchain;
-				device_functions.DestroySwapchainKHR = destroy_swapchain;
-				device_functions.GetSwapchainImagesKHR = get_images;
-				device_functions.AcquireNextImageKHR = acquire;
-				device_functions.QueuePresentKHR = present;
 				// RenderingDevice::initialize() made the main window's surface before this driver; frame generation
 				// only ever acts on its swapchain.
 				streamline_main_surface = context_driver->surface_get_from_window(DisplayServerEnums::MAIN_WINDOW_ID);
@@ -3639,7 +3636,7 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 			err = device_functions.QueuePresentKHR(device_queue.queue, &present_info);
 		}
 #else
-		err = device_functions.QueuePresentKHR(device_queue.queue, &present_info);
+		err = _queue_present(device_queue.queue, present_info, p_swap_chains, p_cmd_buffers.size() > 0);
 #endif
 
 		device_queue.submit_mutex.unlock();
@@ -3956,7 +3953,7 @@ void RenderingDeviceDriverVulkan::_swap_chain_release(SwapChain *swap_chain) {
 			SwappyVk_destroySwapchain(vk_device, swap_chain->vk_swapchain);
 		}
 #endif
-		device_functions.DestroySwapchainKHR(vk_device, swap_chain->vk_swapchain, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SWAPCHAIN_KHR));
+		_swap_chain_functions(swap_chain->surface).DestroySwapchainKHR(vk_device, swap_chain->vk_swapchain, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SWAPCHAIN_KHR));
 		swap_chain->vk_swapchain = VK_NULL_HANDLE;
 	}
 
@@ -4178,8 +4175,16 @@ Error RenderingDeviceDriverVulkan::swap_chain_resize(CommandQueueID p_cmd_queue,
 	swap_create_info.compositeAlpha = composite_alpha;
 	swap_create_info.presentMode = present_mode;
 	swap_create_info.clipped = true;
-	err = device_functions.CreateSwapchainKHR(vk_device, &swap_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SWAPCHAIN_KHR), &swap_chain->vk_swapchain);
+	err = _swap_chain_functions(swap_chain->surface).CreateSwapchainKHR(vk_device, &swap_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SWAPCHAIN_KHR), &swap_chain->vk_swapchain);
 	ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, ERR_CANT_CREATE, vformat("Couldn't create Vulkan swapchain (VkResult error %d).", err));
+#ifdef STREAMLINE_ENABLED
+	if (upscaler_sdks_bound && !skip_device_destroy && !_is_streamline_main_surface(swap_chain->surface) &&
+			StreamlineManager::get_singleton() != nullptr && StreamlineManager::get_singleton()->was_frame_generation_loaded()) {
+		// See skip_device_destroy: the device can't be destroyed safely at exit any more.
+		skip_device_destroy = true;
+		print_verbose("Streamline: a window's swapchain was made after frame generation loaded; the Vulkan device is left for the OS to free at exit (NVIDIA driver workaround).");
+	}
+#endif
 
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
 	if (swappy_frame_pacer_enable) {
@@ -4212,11 +4217,11 @@ Error RenderingDeviceDriverVulkan::swap_chain_resize(CommandQueueID p_cmd_queue,
 #endif
 
 	uint32_t image_count = 0;
-	err = device_functions.GetSwapchainImagesKHR(vk_device, swap_chain->vk_swapchain, &image_count, nullptr);
+	err = _swap_chain_functions(swap_chain->surface).GetSwapchainImagesKHR(vk_device, swap_chain->vk_swapchain, &image_count, nullptr);
 	ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, ERR_CANT_CREATE, vformat("Couldn't get Vulkan swapchain images (VkResult error %d).", err));
 
 	swap_chain->images.resize(image_count);
-	err = device_functions.GetSwapchainImagesKHR(vk_device, swap_chain->vk_swapchain, &image_count, swap_chain->images.ptr());
+	err = _swap_chain_functions(swap_chain->surface).GetSwapchainImagesKHR(vk_device, swap_chain->vk_swapchain, &image_count, swap_chain->images.ptr());
 	ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, ERR_CANT_CREATE, vformat("Couldn't get Vulkan swapchain images (VkResult error %d).", err));
 
 	VkImageViewCreateInfo view_create_info = {};
@@ -4364,7 +4369,7 @@ RDD::FramebufferID RenderingDeviceDriverVulkan::swap_chain_acquire_framebuffer(C
 	swap_chain->command_queues_acquired.push_back(command_queue);
 	swap_chain->command_queues_acquired_semaphores.push_back(semaphore_index);
 
-	err = device_functions.AcquireNextImageKHR(vk_device, swap_chain->vk_swapchain, UINT64_MAX, semaphore, VK_NULL_HANDLE, &swap_chain->image_index);
+	err = _swap_chain_functions(swap_chain->surface).AcquireNextImageKHR(vk_device, swap_chain->vk_swapchain, UINT64_MAX, semaphore, VK_NULL_HANDLE, &swap_chain->image_index);
 	if (err == VK_ERROR_OUT_OF_DATE_KHR) {
 		// Out of date leaves the semaphore in a signaled state that will never finish, so it's necessary to recreate it.
 		bool semaphore_recreated = _recreate_image_semaphore(command_queue, semaphore_index, true);
@@ -7849,6 +7854,97 @@ bool RenderingDeviceDriverVulkan::_is_streamline_main_surface(RenderingContextDr
 #endif
 }
 
+RenderingDeviceDriverVulkan::SwapChainFunctions RenderingDeviceDriverVulkan::_swap_chain_functions(RenderingContextDriver::SurfaceID p_surface) const {
+	SwapChainFunctions f;
+	if (_is_streamline_main_surface(p_surface)) {
+		f.CreateSwapchainKHR = sl_create_swapchain;
+		f.DestroySwapchainKHR = sl_destroy_swapchain;
+		f.GetSwapchainImagesKHR = sl_get_swapchain_images;
+		f.AcquireNextImageKHR = sl_acquire_next_image;
+	} else {
+		f.CreateSwapchainKHR = device_functions.CreateSwapchainKHR;
+		f.DestroySwapchainKHR = device_functions.DestroySwapchainKHR;
+		f.GetSwapchainImagesKHR = device_functions.GetSwapchainImagesKHR;
+		f.AcquireNextImageKHR = device_functions.AcquireNextImageKHR;
+	}
+	return f;
+}
+
+VkResult RenderingDeviceDriverVulkan::_queue_present(VkQueue p_queue, const VkPresentInfoKHR &p_info, VectorView<SwapChainID> p_swap_chains, bool p_one_wait_per_swap_chain) {
+	// Without Streamline's hooks (every project that doesn't opt in), or without the main window in this present:
+	// stock, one call through the loader.
+	int main_index = -1;
+	if (swapchain_functions_hooked) {
+		for (uint32_t i = 0; i < p_swap_chains.size(); i++) {
+			if (_is_streamline_main_surface(((const SwapChain *)(p_swap_chains[i].id))->surface)) {
+				main_index = int(i);
+				break;
+			}
+		}
+	}
+	if (main_index < 0) {
+		return device_functions.QueuePresentKHR(p_queue, &p_info);
+	}
+	// Only the main window, or no per-swapchain semaphore to split the waits by (nothing was submitted, so the waits
+	// can't be shared out): one call through Streamline, as before.
+	if (p_info.swapchainCount == 1 || !p_one_wait_per_swap_chain || p_info.waitSemaphoreCount != p_info.swapchainCount) {
+		return sl_queue_present(p_queue, &p_info);
+	}
+
+	// The main window's swapchain goes to Streamline on its own (DLSS frame generation handles one swapchain); the
+	// other windows' go to the loader in one call. After a submit, wait semaphore i is swapchain i's present semaphore.
+	thread_local LocalVector<VkSwapchainKHR> other_swapchains;
+	thread_local LocalVector<uint32_t> other_indices;
+	thread_local LocalVector<VkSemaphore> other_waits;
+	thread_local LocalVector<VkResult> other_results;
+	other_swapchains.clear();
+	other_indices.clear();
+	other_waits.clear();
+	for (uint32_t i = 0; i < p_info.swapchainCount; i++) {
+		if (int(i) != main_index) {
+			other_swapchains.push_back(p_info.pSwapchains[i]);
+			other_indices.push_back(p_info.pImageIndices[i]);
+			other_waits.push_back(p_info.pWaitSemaphores[i]);
+		}
+	}
+	other_results.resize(other_swapchains.size());
+
+	VkPresentInfoKHR others = p_info;
+	others.waitSemaphoreCount = other_waits.size();
+	others.pWaitSemaphores = other_waits.ptr();
+	others.swapchainCount = other_swapchains.size();
+	others.pSwapchains = other_swapchains.ptr();
+	others.pImageIndices = other_indices.ptr();
+	others.pResults = other_results.ptr();
+	const VkResult err_others = device_functions.QueuePresentKHR(p_queue, &others);
+
+	VkPresentInfoKHR main_info = p_info;
+	main_info.waitSemaphoreCount = 1;
+	main_info.pWaitSemaphores = &p_info.pWaitSemaphores[main_index];
+	main_info.swapchainCount = 1;
+	main_info.pSwapchains = &p_info.pSwapchains[main_index];
+	main_info.pImageIndices = &p_info.pImageIndices[main_index];
+	main_info.pResults = p_info.pResults != nullptr ? &p_info.pResults[main_index] : nullptr;
+	const VkResult err_main = sl_queue_present(p_queue, &main_info);
+
+	if (p_info.pResults != nullptr) {
+		uint32_t k = 0;
+		for (uint32_t i = 0; i < p_info.swapchainCount; i++) {
+			if (int(i) != main_index) {
+				p_info.pResults[i] = other_results[k++];
+			}
+		}
+	}
+	// Errors are negative: report one if either call failed, else suboptimal if either was.
+	if (err_main < 0) {
+		return err_main;
+	}
+	if (err_others < 0) {
+		return err_others;
+	}
+	return (err_main == VK_SUBOPTIMAL_KHR || err_others == VK_SUBOPTIMAL_KHR) ? VK_SUBOPTIMAL_KHR : VK_SUCCESS;
+}
+
 bool RenderingDeviceDriverVulkan::has_external_sdks() const {
 	if (!upscaler_sdks_bound) {
 		return false;
@@ -7889,15 +7985,14 @@ void RenderingDeviceDriverVulkan::shutdown_external_sdks() {
 	// its DLL. Surfaces it made stay valid: they are ordinary surfaces, destroyed through the loader.
 	context_driver->streamline_surfaces_reset();
 	streamline_main_surface = 0;
-	// The swapchain handles Streamline's proxies returned are the real ones: the loader's functions take over.
-	if (swapchain_functions_hooked) {
-		device_functions.CreateSwapchainKHR = original_create_swapchain;
-		device_functions.DestroySwapchainKHR = original_destroy_swapchain;
-		device_functions.GetSwapchainImagesKHR = original_get_swapchain_images;
-		device_functions.AcquireNextImageKHR = original_acquire_next_image;
-		device_functions.QueuePresentKHR = original_queue_present;
-		swapchain_functions_hooked = false;
-	}
+	// The swapchain handles Streamline's proxies returned are the real ones: the loader's functions (always kept in
+	// device_functions) take over the main window's swapchain too.
+	swapchain_functions_hooked = false;
+	sl_create_swapchain = nullptr;
+	sl_destroy_swapchain = nullptr;
+	sl_get_swapchain_images = nullptr;
+	sl_acquire_next_image = nullptr;
+	sl_queue_present = nullptr;
 	upscaler_sdks_bound = false;
 }
 
@@ -7930,6 +8025,12 @@ RenderingDeviceDriverVulkan::~RenderingDeviceDriverVulkan() {
 	}
 
 	if (vk_device != VK_NULL_HANDLE) {
-		vkDestroyDevice(vk_device, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_DEVICE));
+		if (skip_device_destroy) {
+			// NVIDIA driver workaround (see skip_device_destroy): everything else on the device is freed above, and the
+			// process is exiting (only the main device has Streamline bound, and it lives until exit).
+			print_verbose("Vulkan: the device is not destroyed (NVIDIA frame generation workaround); the OS frees it at exit.");
+		} else {
+			vkDestroyDevice(vk_device, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_DEVICE));
+		}
 	}
 }

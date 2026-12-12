@@ -106,6 +106,8 @@ private:
 	// DLSS-G stays unloaded (no hooks, a plain swapchain) while frame generation is off, so off costs nothing: it is
 	// loaded when the game turns it on and unloaded again when it goes off, each time while the swapchain is re-made.
 	bool fg_loaded = false;
+	// Whether DLSS-G was ever loaded this run. Kept through shutdown(): see was_frame_generation_loaded().
+	bool fg_loaded_once = false;
 	enum FGSwapAction {
 		FG_SWAP_NONE,
 		FG_SWAP_LOAD, // Load DLSS-G at the next re-creation of the main window's swapchain.
@@ -270,6 +272,9 @@ public:
 	// Whether frame generation ran last frame, and Streamline's status code (0 = OK, -1 = not running).
 	bool is_frame_generation_active() const { return fg_last_status.load() == 0; }
 	int get_frame_generation_status() const { return fg_last_status.load(); }
+	// True once DLSS-G has been loaded at any point this run, even if it has been unloaded or Streamline shut down
+	// since. The Vulkan driver uses it to work around an NVIDIA driver crash (see RenderingDeviceDriverVulkan).
+	bool was_frame_generation_loaded() const { return fg_loaded_once; }
 
 	// ----- Per-frame -----
 	// Main thread, start of the frame: new frame token, Reflex sleep and SIMULATION_START.

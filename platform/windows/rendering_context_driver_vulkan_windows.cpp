@@ -51,13 +51,13 @@ RenderingContextDriverVulkanWindows::~RenderingContextDriverVulkanWindows() {
 	// Does nothing.
 }
 
-VkSurfaceKHR RenderingContextDriverVulkanWindows::_create_win32_surface(const WindowPlatformData &p_wpd) {
+VkSurfaceKHR RenderingContextDriverVulkanWindows::_create_win32_surface(const WindowPlatformData &p_wpd, void *p_create_fn) {
 	VkWin32SurfaceCreateInfoKHR create_info = {};
 	create_info.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
 	create_info.hinstance = p_wpd.instance;
 	create_info.hwnd = p_wpd.window;
 
-	PFN_vkCreateWin32SurfaceKHR create_fn = streamline_create_surface_fn != nullptr ? (PFN_vkCreateWin32SurfaceKHR)streamline_create_surface_fn : vkCreateWin32SurfaceKHR;
+	PFN_vkCreateWin32SurfaceKHR create_fn = p_create_fn != nullptr ? (PFN_vkCreateWin32SurfaceKHR)p_create_fn : vkCreateWin32SurfaceKHR;
 	VkSurfaceKHR vk_surface = VK_NULL_HANDLE;
 	VkResult err = create_fn(instance_get(), &create_info, get_allocation_callbacks(VK_OBJECT_TYPE_SURFACE_KHR), &vk_surface);
 	ERR_FAIL_COND_V(err != VK_SUCCESS, VK_NULL_HANDLE);
@@ -67,7 +67,10 @@ VkSurfaceKHR RenderingContextDriverVulkanWindows::_create_win32_surface(const Wi
 RenderingContextDriver::SurfaceID RenderingContextDriverVulkanWindows::surface_create(const void *p_platform_data) {
 	const WindowPlatformData *wpd = (const WindowPlatformData *)(p_platform_data);
 
-	VkSurfaceKHR vk_surface = _create_win32_surface(*wpd);
+	// Always the loader's function: a window made after start-up (a native popup, a second Window) never goes through
+	// Streamline, as its swapchain doesn't (the device driver uses Streamline's proxies only for the main window's).
+	// Its surface is destroyed through the loader too, so Streamline never keeps a stale surface-to-window entry.
+	VkSurfaceKHR vk_surface = _create_win32_surface(*wpd, nullptr);
 	ERR_FAIL_COND_V(vk_surface == VK_NULL_HANDLE, SurfaceID());
 
 	Surface *surface = memnew(Surface);
@@ -82,16 +85,14 @@ void RenderingContextDriverVulkanWindows::surface_destroy(SurfaceID p_surface) {
 }
 
 void RenderingContextDriverVulkanWindows::streamline_surfaces_reset() {
-	// Streamline's DLL is gone: a window made later (a popup, a new native window) must not call into it.
-	streamline_create_surface_fn = nullptr;
+	// Nothing to do: only streamline_surfaces_rebind() calls Streamline's function, and later surfaces never do.
 }
 
 void RenderingContextDriverVulkanWindows::streamline_surfaces_rebind(void *p_create_surface_fn) {
-	// Called before any swapchain exists (right after the device binds Streamline): swap each surface for one made the
-	// same way, through Streamline, so its frame generation knows the window.
-	streamline_create_surface_fn = p_create_surface_fn;
+	// Called before any swapchain exists (right after the device binds Streamline), when the main window's is the only
+	// surface: swap it for one made the same way, through Streamline, so its frame generation knows the window.
 	for (KeyValue<Surface *, WindowPlatformData> &kv : surface_windows) {
-		VkSurfaceKHR fresh = _create_win32_surface(kv.value);
+		VkSurfaceKHR fresh = _create_win32_surface(kv.value, p_create_surface_fn);
 		if (fresh == VK_NULL_HANDLE) {
 			continue;
 		}

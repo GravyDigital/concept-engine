@@ -5442,6 +5442,13 @@ RenderForwardClustered::RenderForwardClustered() {
 			defines += "\n#define USE_VERTEX_LIGHTING\n";
 		}
 
+		// Concept Engine (off by default; needs a restart): only a project that turns it on compiles the probe-ambient
+		// code into the lightmapped variants, so every other project gets stock's scene shader.
+		bool lightmap_probe_ambient = GLOBAL_GET("rendering/lightmapping/reflection_probe_ambient");
+		if (lightmap_probe_ambient) {
+			defines += "\n#define LIGHTMAP_PROBE_AMBIENT\n";
+		}
+
 		bool multi_bounce_occlusion = GLOBAL_GET("rendering/lights_and_shadows/multi_bounce_occlusion/enabled");
 		if (multi_bounce_occlusion) {
 			defines += "\n#define MULTI_BOUNCE_OCCLUSION_ENABLED\n";

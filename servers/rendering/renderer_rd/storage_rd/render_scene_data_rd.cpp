@@ -163,7 +163,6 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 		if (lightmap_probe_ambient < 0) {
 			lightmap_probe_ambient = bool(GLOBAL_GET("rendering/lightmapping/reflection_probe_ambient")) ? 1 : 0;
 		}
-		ubo.flags |= lightmap_probe_ambient ? SCENE_DATA_FLAGS_LIGHTMAP_PROBE_AMBIENT : 0;
 		// In a reflection probe's capture a lightmapped surface is lit as an unlightmapped one is there (the
 		// environment's ambient; a probe's capture has no GI buffers): the probes hold the same light with the
 		// bake on as without it, so the lightmapped surfaces that take their ambient match the live look.

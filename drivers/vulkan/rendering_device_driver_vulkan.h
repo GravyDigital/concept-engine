@@ -179,8 +179,17 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	VkPhysicalDeviceDescriptorIndexingFeatures descriptor_indexing_supported_features = {};
 	// True when this driver owns the device the upscaler SDKs are bound to (never for local devices).
 	bool upscaler_sdks_bound = false;
-	// The loader's swapchain functions, put back when Streamline shuts down (its proxies go with its DLL).
+	// True while Streamline's swapchain proxies (sl_*) are in use for the main window's swapchain. device_functions
+	// always keeps the loader's own functions, used by every other window and by everything once Streamline shuts down
+	// (its proxies go with its DLL).
 	bool swapchain_functions_hooked = false;
+	// NVIDIA driver workaround: once DLSS frame generation has been loaded on this device, a window opened later (a
+	// native popup or second Window) makes vkDestroyDevice crash inside the driver at exit, even if the window was
+	// closed long before, its swapchain never presented, or Streamline never shut down (seen on an RTX 5080, driver
+	// 621.24). Set when any other window's swapchain is made after frame generation loaded (a little wider than
+	// needed: a window opened earlier and only resized since did not crash); the device is then left for the OS to
+	// free at exit instead of destroyed.
+	bool skip_device_destroy = false;
 	// The main window's surface: the only swapchain DLSS frame generation runs on, so the only one whose re-creation
 	// loads, unloads or stops it. 0 until Streamline hooks the swapchain functions.
 	RenderingContextDriver::SurfaceID streamline_main_surface = 0;
@@ -190,11 +199,11 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	uint32_t sl_graphics_queue_index = 0;
 	uint32_t sl_compute_queue_family = UINT32_MAX;
 	uint32_t sl_compute_queue_index = 0;
-	PFN_vkCreateSwapchainKHR original_create_swapchain = nullptr;
-	PFN_vkDestroySwapchainKHR original_destroy_swapchain = nullptr;
-	PFN_vkGetSwapchainImagesKHR original_get_swapchain_images = nullptr;
-	PFN_vkAcquireNextImageKHR original_acquire_next_image = nullptr;
-	PFN_vkQueuePresentKHR original_queue_present = nullptr;
+	PFN_vkCreateSwapchainKHR sl_create_swapchain = nullptr;
+	PFN_vkDestroySwapchainKHR sl_destroy_swapchain = nullptr;
+	PFN_vkGetSwapchainImagesKHR sl_get_swapchain_images = nullptr;
+	PFN_vkAcquireNextImageKHR sl_acquire_next_image = nullptr;
+	PFN_vkQueuePresentKHR sl_queue_present = nullptr;
 #if defined(VK_TRACK_DEVICE_MEMORY)
 	bool device_memory_report_support = false;
 #endif
@@ -234,6 +243,16 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	Error _initialize_device(const LocalVector<VkDeviceQueueCreateInfo> &p_queue_create_info);
 	void _initialize_upscaler_sdks();
 	bool _is_streamline_main_surface(RenderingContextDriver::SurfaceID p_surface) const;
+	// The swapchain functions for a surface's swapchain: Streamline's proxies for the main window's while it is hooked,
+	// else the loader's.
+	struct SwapChainFunctions {
+		PFN_vkCreateSwapchainKHR CreateSwapchainKHR = nullptr;
+		PFN_vkDestroySwapchainKHR DestroySwapchainKHR = nullptr;
+		PFN_vkGetSwapchainImagesKHR GetSwapchainImagesKHR = nullptr;
+		PFN_vkAcquireNextImageKHR AcquireNextImageKHR = nullptr;
+	};
+	SwapChainFunctions _swap_chain_functions(RenderingContextDriver::SurfaceID p_surface) const;
+	VkResult _queue_present(VkQueue p_queue, const VkPresentInfoKHR &p_info, VectorView<SwapChainID> p_swap_chains, bool p_one_wait_per_swap_chain);
 
 public:
 	virtual bool has_external_sdks() const override final;
