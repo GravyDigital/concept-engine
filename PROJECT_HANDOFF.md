@@ -27,6 +27,8 @@ Profiles:
 - `custom.py`: editor. Keeps every stock module, so any 4.8 project behaves in it as in stock. Tracked in git
   (it is in `.gitignore`, so add it with `git add -f`).
 - `custom_template_release.py`: Vulkan-only release template. Also drops 2D physics and 2D navigation.
+- `custom_template_release_linux.py`: the same release template for Linux x86_64 (Steam Deck), built in WSL (see
+  "Linux release template" below).
 
 ConceptTest uses none of the modules the release template disables (checked 2026-12-08).
 
@@ -40,6 +42,23 @@ Build commands. `d3d12=no` has to be given on the command line, because the plat
 
 `custom_template_release.py` sets `disable_path_overrides=yes`, as the official templates do: `--path`, `--script`
 and `override.cfg` are refused, so players can't run their own scripts in the shipped game.
+
+### Linux release template (Steam Deck), added 2026-12-12
+
+Built on this PC in WSL (`Ubuntu-26.04`) with Godot's own buildroot toolchain
+(`godotengine/buildroot` release `godot-2026.05.x-1`: GCC 15.2, glibc 2.34, unpacked in
+`/opt/x86_64-godot-linux-gnu_sdk-buildroot` and relocated with its `relocate-sdk.sh`). The exe needs nothing newer
+than glibc 2.34, so it runs on SteamOS and on desktop Linux from that up. Build from a clone on WSL's own disk
+(a build on `/mnt/d` is far slower), as root:
+
+    git clone "/mnt/d/Projects/Custom Godot/godot-rc2-work" /root/concept && cd /root/concept
+    export PATH=/opt/x86_64-godot-linux-gnu_sdk-buildroot/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    scons -j15 profile=custom_template_release_linux.py
+
+About 5 minutes with full LTO; the result is `bin/godot.linuxbsd.template_release.x86_64`. Differences from the
+Windows template: no `x86_64_avx2`, `use_mimalloc` or PGO (SConstruct refuses them off Windows/MSVC; the profile
+turns them off because SConstruct always reads `custom.py` first), and no Streamline or FidelityFX modules
+(Windows-only), so DLSS, DLAA and FSR 3 aren't available. The release script packs only the Windows builds.
 
 ### PGO (the release template)
 
