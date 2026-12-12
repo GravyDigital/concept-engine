@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Post a published Concept Engine release to the Concept Discord's #github-updates.
+"""Post a published Concept Engine release to the Concept Discord's #github-engine.
 
 It posts one embed: the release's name and link, its notes (cut to fit, without the checksums),
 and a download link for each zip.
@@ -9,7 +9,7 @@ GitHub Actions is off for this repo (no minutes), so it is run on the publishing
     py -3.11 .github/scripts/discord_release.py --tag concept-<hash>            (posts)
     py -3.11 .github/scripts/discord_release.py --tag concept-<hash> --dry-run  (prints, posts nothing)
 --tag reads the release with the GitHub CLI (gh). The webhook comes from DISCORD_WEBHOOK_URL, or else
-from the file WEBHOOK_FILE below (one line, the #github-updates webhook URL; outside the repo, never
+from the file WEBHOOK_FILE below (one line, the #github-engine webhook URL; outside the repo, never
 committed). Without either it posts nothing.
 
 .github/workflows/concept_discord_release.yml runs the same script (with the event payload in

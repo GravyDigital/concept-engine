@@ -80,7 +80,7 @@ The DLLs that must sit next to the game exe:
 
 Builds go out as GitHub releases on GravyDigital/concept-engine, tagged `concept-<7-char hash>` of the commit they
 were built from. The project manager's update check compares that hash with its own build's and offers the
-editor zip. Each release is posted to the Concept Discord's #github-updates.
+editor zip. Each release is posted to the Concept Discord's #github-engine.
 
 1. Push the commit, then build both from it: `python -m SCons -j15 profile=custom.py d3d12=no` (editor, full
    LTO) and `python -m SCons -j15 profile=custom_template_release.py d3d12=no pgo=use` (template). The editor exe

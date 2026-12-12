@@ -15,7 +15,7 @@ What it does:
 2. Packs ConceptEngine-<hash>-editor-windows-x86_64.zip (the editor exe and its .console wrapper) and
    ConceptEngine-<hash>-export-templates-windows-x86_64.zip (the release template and its wrapper), each with the
    11 runtime DLLs next to the exe.
-3. Publishes the release on GitHub with both zips (gh release create), then posts it to Discord's #github-updates
+3. Publishes the release on GitHub with both zips (gh release create), then posts it to Discord's #github-engine
    with discord_release.py (the webhook: DISCORD_WEBHOOK_URL or the file it names). --no-discord skips the post.
 
 Build first (PROJECT_HANDOFF.md section 1): `profile=custom.py` (full LTO) for the editor and
