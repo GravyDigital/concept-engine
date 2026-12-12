@@ -427,6 +427,7 @@ public:
 	mutable BinaryMutex visibility_feedback_mutex;
 	// Frame number of the latest camera cull (reflection probes excluded), for "visible in the last N frames".
 	std::atomic<int64_t> last_cull_frame{ -1 };
+	int64_t pending_cull_frame = -1; // Render thread only: the latest camera cull's frame, published at frame end.
 	void _visibility_feedback_release(Instance *p_instance);
 
 	struct Instance {
@@ -1095,6 +1096,7 @@ public:
 	virtual void instance_set_visibility_feedback(RID p_instance, bool p_enabled) override;
 	virtual int64_t instance_get_last_visible_frame(RID p_instance) const override;
 	virtual int64_t get_last_cull_frame() const override;
+	virtual void publish_cull_frame() override;
 
 	bool _update_instance_visibility_depth(Instance *p_instance);
 	void _update_instance_visibility_dependencies(Instance *p_instance) const;

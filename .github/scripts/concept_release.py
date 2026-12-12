@@ -11,7 +11,9 @@ What it does:
 1. Reads which commit the editor and release template in bin/ were built from (their --version hash). Both must
    be the same commit, and it must be pushed (on the `concept` remote's main). The release is that commit:
    its tag is `concept-<7-char hash>`, which the project manager's update check compares with its own build's.
-   Commits made after the build (docs, scripts) aren't in it, and the script says so.
+   Commits made after the build (docs, scripts) aren't in it, and the script says so. A build with uncommitted
+   changes (its --version ends in "-dirty") is refused, and so is a working tree with uncommitted changes: commit,
+   rebuild, then publish, so the tag always names the code that is in the zips.
 2. Packs ConceptEngine-<hash>-editor-windows-x86_64.zip (the editor exe and its .console wrapper) and
    ConceptEngine-<hash>-export-templates-windows-x86_64.zip (the release template and its wrapper), each with the
    11 runtime DLLs next to the exe.
@@ -91,6 +93,10 @@ def main() -> None:
 
     editor_h = built_hash(BIN / EDITOR[1])
     template_h = built_hash(BIN / TEMPLATE[1])
+    dirty = [name for name, h in ((EDITOR[1], editor_h), (TEMPLATE[1], template_h)) if h.endswith("-dirty")]
+    if dirty:
+        sys.exit(f"{' and '.join(dirty)} {'was' if len(dirty) == 1 else 'were'} built with uncommitted changes "
+                 "(--version ends in -dirty), so no commit matches its code. Commit, rebuild, then publish.")
     if editor_h != template_h:
         sys.exit(f"The editor was built from {editor_h} and the template from {template_h}: rebuild one so they match.")
     commit = run("git", "rev-parse", "--verify", f"{editor_h}^{{commit}}")
@@ -102,8 +108,10 @@ def main() -> None:
     later = run("git", "log", "--oneline", f"{commit}..HEAD")
     if later:
         print(f"The builds are from {short}; these later commits are not in this release:\n{later}")
-    if run("git", "status", "--porcelain", "--untracked-files=no"):
-        print("Note: the working tree has uncommitted changes. They are not in this release.")
+    changes = run("git", "status", "--porcelain")
+    if changes:
+        sys.exit("The working tree has uncommitted changes, so it can't be told whether the builds contain them. "
+                 f"Commit (or stash) them, rebuild if they are engine code, then publish:\n{changes}")
     head = commit
     tag = f"concept-{short}"
     if subprocess.run(["gh", "release", "view", tag, "-R", REPO], capture_output=True).returncode == 0:

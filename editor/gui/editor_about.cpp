@@ -299,6 +299,21 @@ EditorAbout::EditorAbout() {
 	license_text_label->set_text(String::utf8(GODOT_LICENSE_TEXT));
 	tc->add_child(license_text_label);
 
+	// Concept Engine: Godot's AUTHORS.md and DONORS.md aren't in this repository, so both lists are empty: hide their
+	// tabs (still created, so the labels the notifications update exist) and open on the license, which still credits
+	// the Godot Engine contributors.
+	const bool no_authors = AUTHORS_DEVELOPERS[0] == nullptr;
+	const bool no_donors = DONORS_PATRONS[0] == nullptr && DONORS_SPONSORS_PLATINUM[0] == nullptr;
+	if (no_authors) {
+		tc->set_tab_hidden(0, true);
+	}
+	if (no_donors) {
+		tc->set_tab_hidden(1, true);
+	}
+	if (no_authors && (no_donors || tc->get_current_tab() == 0)) {
+		tc->set_current_tab(no_donors ? 2 : 1);
+	}
+
 	// Thirdparty License.
 
 	VBoxContainer *license_thirdparty = memnew(VBoxContainer);

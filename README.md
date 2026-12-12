@@ -181,6 +181,6 @@ godot --headless --path tests/concept --script res://bot_physics_test.gd
 
 ## License
 Concept Engine is a modified version of [Godot Engine](https://godotengine.org), and Godot's MIT license and
-copyright notices are kept in [`LICENSE.txt`](LICENSE.txt), [`COPYRIGHT.txt`](COPYRIGHT.txt) and
-[`AUTHORS.md`](AUTHORS.md). The NVIDIA Streamline and AMD FidelityFX SDKs are under their own licenses. Concept
+copyright notices are kept in [`LICENSE.txt`](LICENSE.txt) and [`COPYRIGHT.txt`](COPYRIGHT.txt) (Godot's own
+contributor and donor lists aren't kept in this repository: see [godotengine/godot](https://github.com/godotengine/godot)). The NVIDIA Streamline and AMD FidelityFX SDKs are under their own licenses. Concept
 Engine is not affiliated with or endorsed by the Godot Foundation.

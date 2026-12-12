@@ -87,7 +87,8 @@ editor zip. Each release is posted to the Concept Discord's #github-engine.
    can't be replaced while an editor or a game run uses it: check first.
 2. Write the notes (what each zip is, then "New since `<last release>`") without checksums, and dry-run:
    `py -3.11 .github/scripts/concept_release.py --notes notes.md --dry-run`. It checks that both builds are from
-   the same pushed commit, packs the two zips (each exe with its `.console` wrapper and the 11 runtime DLLs), and
+   the same pushed commit with no uncommitted changes (a build made from a dirty tree reports `-dirty` at the end of
+   `--version` and is refused, and so is a dirty working tree: commit, rebuild, then publish), packs the two zips (each exe with its `.console` wrapper and the 11 runtime DLLs), and
    prints the notes with their SHA-256 lines.
 3. Publish: the same without `--dry-run`. It runs `gh release create`, then posts the release to Discord with
    `.github/scripts/discord_release.py`.
@@ -131,7 +132,9 @@ DLLs, a stereo viewport, or the Mobile/Compatibility renderer. DLSS/FSR 3 viewpo
     (`_swap_chain_functions()`), so `presentCommon` runs every frame. Every other window's swapchain (native popups,
     a second `Window`) keeps the loader's functions. When one present holds the main window and other windows,
     `_queue_present()` splits it: the others go to the loader in one call, the main window to Streamline alone, each
-    waiting on its own present semaphore (DLSS frame generation handles a single swapchain).
+    waiting on its own present semaphore (DLSS frame generation handles a single swapchain). A present with no
+    command buffers (a separate present queue) has no per-swapchain semaphores, so an empty submit first waits on
+    the frame's semaphores and signals one per swapchain.
   - Only the first (main) device binds. RenderingDevices created later never do.
 - **Frames:**
   - `Main::iteration()` calls `begin_frame()`: a new frame token, plus Reflex sleep and SIMULATION_START when Reflex is on.

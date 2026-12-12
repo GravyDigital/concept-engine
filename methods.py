@@ -247,9 +247,23 @@ def get_git_info():
             # `git` not found in PATH.
             pass
 
+    # Concept Engine: whether the build has changes that aren't in `git_hash` (modified, staged or new untracked
+    # files that aren't ignored). `--version` then ends in "-dirty", so concept_release.py can refuse to publish a
+    # build under a commit whose code it doesn't match.
+    git_dirty = False
+    if git_hash and os.path.exists(".git"):
+        try:
+            git_dirty = (
+                subprocess.check_output(["git", "status", "--porcelain"], encoding="utf-8", errors="replace").strip()
+                != ""
+            )
+        except (subprocess.CalledProcessError, OSError):
+            pass
+
     return {
         "git_hash": git_hash,
         "git_timestamp": git_timestamp,
+        "git_dirty": "true" if git_dirty else "false",
     }
 
 

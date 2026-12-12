@@ -328,8 +328,13 @@ Dictionary VertexAnimationBaker::bake(const Ref<Mesh> &p_mesh, const Ref<Skin> &
 
 	// Skinning transform per frame and bind: bone global pose * inverse bind pose, exactly what Skeleton3D sends to
 	// the RenderingServer for GPU skinning.
+	// 64-bit size, capped like the textures: a 32-bit product wraps for a big skin (300000 binds x 16384 poses) and the
+	// writes below, indexed in 64 bits, would run past the end.
+	const uint64_t skin_transform_count = (uint64_t)frame_count * (uint64_t)bind_count;
+	ERR_FAIL_COND_V_MSG(skin_transform_count * sizeof(Transform3D) > (uint64_t)1024 * 1024 * 1024, Dictionary(),
+			vformat("VertexAnimationBaker: %d poses x %d skin binds needs more than 1 GiB of skinning transforms. Bake fewer poses or use a skin with fewer binds.", frame_count, bind_count));
 	LocalVector<Transform3D> skin_transforms;
-	skin_transforms.resize((uint32_t)frame_count * bind_count);
+	skin_transforms.resize((uint32_t)skin_transform_count);
 	{
 		const float *poses = p_poses.ptr();
 		Transform3D *dst = skin_transforms.ptr();

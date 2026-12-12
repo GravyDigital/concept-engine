@@ -115,6 +115,9 @@ public:
 	virtual void instance_set_visibility_feedback(RID p_instance, bool p_enabled) {}
 	virtual int64_t instance_get_last_visible_frame(RID p_instance) const { return -1; }
 	virtual int64_t get_last_cull_frame() const { return -1; }
+	// Concept Engine: called on the render thread once all viewports of a frame have drawn, to make that frame
+	// the one get_last_cull_frame() returns.
+	virtual void publish_cull_frame() {}
 
 	// don't use these in a game!
 	virtual Vector<ObjectID> instances_cull_aabb(const AABB &p_aabb, RID p_scenario = RID()) const = 0;

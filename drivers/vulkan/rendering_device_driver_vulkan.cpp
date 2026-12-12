@@ -7885,14 +7885,46 @@ VkResult RenderingDeviceDriverVulkan::_queue_present(VkQueue p_queue, const VkPr
 	if (main_index < 0) {
 		return device_functions.QueuePresentKHR(p_queue, &p_info);
 	}
-	// Only the main window, or no per-swapchain semaphore to split the waits by (nothing was submitted, so the waits
-	// can't be shared out): one call through Streamline, as before.
-	if (p_info.swapchainCount == 1 || !p_one_wait_per_swap_chain || p_info.waitSemaphoreCount != p_info.swapchainCount) {
+	// Only the main window: one call through Streamline, as before.
+	if (p_info.swapchainCount == 1) {
 		return sl_queue_present(p_queue, &p_info);
 	}
 
-	// The main window's swapchain goes to Streamline on its own (DLSS frame generation handles one swapchain); the
-	// other windows' go to the loader in one call. After a submit, wait semaphore i is swapchain i's present semaphore.
+	// The main window's swapchain goes to Streamline on its own (DLSS frame generation handles one swapchain, and the
+	// other windows' swapchains were made by the loader, so Streamline mustn't see them); the other windows' go to the
+	// loader in one call. After a submit, wait semaphore i is swapchain i's present semaphore. Without one (a present
+	// with no command buffers, e.g. on a separate present queue, waiting on the frame's semaphores instead), an empty
+	// submit on this queue waits on those and signals each swapchain's present semaphore for this image, which nothing
+	// else uses this frame; the two presents then wait on those as after a normal submit.
+	const VkSemaphore *waits = p_info.pWaitSemaphores;
+	if (!p_one_wait_per_swap_chain || p_info.waitSemaphoreCount != p_info.swapchainCount) {
+		thread_local LocalVector<VkSemaphore> split_waits;
+		thread_local LocalVector<VkPipelineStageFlags> split_stages;
+		split_waits.clear();
+		for (uint32_t i = 0; i < p_swap_chains.size(); i++) {
+			const SwapChain *swap_chain = (const SwapChain *)(p_swap_chains[i].id);
+			split_waits.push_back(swap_chain->present_semaphores[swap_chain->image_index]);
+		}
+		split_stages.resize(p_info.waitSemaphoreCount);
+		for (uint32_t i = 0; i < p_info.waitSemaphoreCount; i++) {
+			split_stages[i] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+		}
+		VkSubmitInfo submit_info = {};
+		submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+		submit_info.waitSemaphoreCount = p_info.waitSemaphoreCount;
+		submit_info.pWaitSemaphores = p_info.pWaitSemaphores;
+		submit_info.pWaitDstStageMask = split_stages.ptr();
+		submit_info.signalSemaphoreCount = split_waits.size();
+		submit_info.pSignalSemaphores = split_waits.ptr();
+		// The caller holds the queue's submit mutex.
+		const VkResult submit_err = vkQueueSubmit(p_queue, 1, &submit_info, VK_NULL_HANDLE);
+		if (submit_err != VK_SUCCESS) {
+			ERR_PRINT_ONCE(vformat("Couldn't split the present between Streamline and the other windows (VkResult error %d); presenting them together.", submit_err));
+			return sl_queue_present(p_queue, &p_info);
+		}
+		waits = split_waits.ptr();
+	}
+
 	thread_local LocalVector<VkSwapchainKHR> other_swapchains;
 	thread_local LocalVector<uint32_t> other_indices;
 	thread_local LocalVector<VkSemaphore> other_waits;
@@ -7904,7 +7936,7 @@ VkResult RenderingDeviceDriverVulkan::_queue_present(VkQueue p_queue, const VkPr
 		if (int(i) != main_index) {
 			other_swapchains.push_back(p_info.pSwapchains[i]);
 			other_indices.push_back(p_info.pImageIndices[i]);
-			other_waits.push_back(p_info.pWaitSemaphores[i]);
+			other_waits.push_back(waits[i]);
 		}
 	}
 	other_results.resize(other_swapchains.size());
@@ -7920,7 +7952,7 @@ VkResult RenderingDeviceDriverVulkan::_queue_present(VkQueue p_queue, const VkPr
 
 	VkPresentInfoKHR main_info = p_info;
 	main_info.waitSemaphoreCount = 1;
-	main_info.pWaitSemaphores = &p_info.pWaitSemaphores[main_index];
+	main_info.pWaitSemaphores = &waits[main_index];
 	main_info.swapchainCount = 1;
 	main_info.pSwapchains = &p_info.pSwapchains[main_index];
 	main_info.pImageIndices = &p_info.pImageIndices[main_index];

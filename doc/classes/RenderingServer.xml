@@ -1672,7 +1672,7 @@
 		<method name="get_last_cull_frame" qualifiers="const">
 			<return type="int" />
 			<description>
-				[i]Concept Engine only.[/i] Returns the renderer's frame number (the same counter as [method instance_get_last_visible_frame]) of the most recent camera cull, or [code]-1[/code] before the first one. Reflection probe captures don't update it. Like [method instance_get_last_visible_frame], it reads a value the culler publishes and never waits for the render thread. [code]get_last_cull_frame() - instance_get_last_visible_frame(instance)[/code] is how many rendered frames ago the instance was last on screen ([code]0[/code] = in the latest one); [method GeometryInstance3D.is_visible_on_screen] does this for you.
+				[i]Concept Engine only.[/i] Returns the renderer's frame number (the same counter as [method instance_get_last_visible_frame]) of the latest frame whose cameras have all culled (it is updated once all viewports of a frame have drawn), or [code]-1[/code] before the first one. Reflection probe captures don't update it. To compare it with [method instance_get_last_visible_frame], read this one first: an instance visible in the frame returned here has then already recorded it. Like [method instance_get_last_visible_frame], it reads a value the culler publishes and never waits for the render thread. [code]get_last_cull_frame() - instance_get_last_visible_frame(instance)[/code] is how many rendered frames ago the instance was last on screen ([code]0[/code] = in the latest one); [method GeometryInstance3D.is_visible_on_screen] does this for you.
 			</description>
 		</method>
 		<method name="get_rendering_device" qualifiers="const">

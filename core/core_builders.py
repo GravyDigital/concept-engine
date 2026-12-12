@@ -42,6 +42,7 @@ def version_hash_builder(target, source, env):
 
 const char *const GODOT_VERSION_HASH = "{git_hash}";
 const unsigned long long GODOT_VERSION_TIMESTAMP = {git_timestamp};
+const bool GODOT_VERSION_DIRTY = {git_dirty}; // Concept Engine
 """.format(**source[0].read())
         )
 
@@ -156,6 +157,14 @@ def make_donors_header(target, source, env):
 
         if reading:
             close_section()
+
+
+def make_empty_credits_header(target, source, env):
+    """Concept Engine: Godot's AUTHORS.md and DONORS.md aren't in this repository. Every list is empty, so
+    Engine.get_author_info() and Engine.get_donor_info() keep their keys but return no names."""
+    with methods.generated_wrapper(str(target[0])) as file:
+        for section in source[0].read():
+            file.write(f"inline constexpr const char *{section}[] = {{\n\tnullptr,\n}};\n\n")
 
 
 def make_license_header(target, source, env):

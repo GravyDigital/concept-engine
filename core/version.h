@@ -85,6 +85,10 @@ extern const char *const GODOT_VERSION_HASH;
 // Set to 0 if unknown.
 extern const unsigned long long GODOT_VERSION_TIMESTAMP;
 
+// Concept Engine: true when the build had uncommitted changes on top of GODOT_VERSION_HASH (`--version` then ends
+// in "-dirty"), generated at build time in `core/version_hash.gen.cpp`.
+extern const bool GODOT_VERSION_DIRTY;
+
 #ifndef DISABLE_DEPRECATED
 // Compatibility with pre-4.5 modules.
 #define VERSION_SHORT_NAME GODOT_VERSION_SHORT_NAME

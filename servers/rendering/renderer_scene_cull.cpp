@@ -1274,7 +1274,18 @@ int64_t RendererSceneCull::instance_get_last_visible_frame(RID p_instance) const
 }
 
 int64_t RendererSceneCull::get_last_cull_frame() const {
-	return last_cull_frame.load(std::memory_order_relaxed);
+	// Acquire, paired with publish_cull_frame()'s release: a caller that reads this first and an instance's frame
+	// after it sees that frame's stores for every instance visible in it.
+	return last_cull_frame.load(std::memory_order_acquire);
+}
+
+// Render thread, after every viewport of the frame has drawn. The instances' stores of this frame happened before
+// it (on this thread, or on cull workers this thread waited for), so the release makes them visible to a reader
+// that loads last_cull_frame first (GeometryInstance3D::is_visible_on_screen()).
+void RendererSceneCull::publish_cull_frame() {
+	if (pending_cull_frame >= 0) {
+		last_cull_frame.store(pending_cull_frame, std::memory_order_release);
+	}
 }
 
 Vector<ObjectID> RendererSceneCull::instances_cull_aabb(const AABB &p_aabb, RID p_scenario) const {
@@ -3480,8 +3491,10 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 	cull.frustum = Frustum(planes);
 
 	if (!render_reflection_probe) {
-		// Concept Engine: visibility feedback's "now". One relaxed store per camera render.
-		last_cull_frame.store((int64_t)RSG::rasterizer->get_frame_number(), std::memory_order_relaxed);
+		// Concept Engine: visibility feedback's "now". Only noted here: it is published once every camera of the
+		// frame has culled (publish_cull_frame()), so a reader never sees this frame as "now" before the instances
+		// this frame finds visible have stored it (a still-visible instance would then read as off screen).
+		pending_cull_frame = (int64_t)RSG::rasterizer->get_frame_number();
 	}
 
 	Vector<RID> directional_lights;

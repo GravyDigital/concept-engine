@@ -564,13 +564,15 @@ bool GeometryInstance3D::is_visible_on_screen(int p_frames) const {
 	if (!visibility_feedback) {
 		return false;
 	}
+	// "Now" first: the renderer publishes a frame as "now" only after every camera of it has culled, so reading it
+	// before the instance's frame means an instance visible in that frame has already stored it. Both numbers come
+	// from the same render-thread frame counter, so they compare directly. A value newer than "now" (the culler moved
+	// on between the two reads) counts as visible.
+	const int64_t last_cull = RS::get_singleton()->get_last_cull_frame();
 	const int64_t last_visible = RS::get_singleton()->instance_get_last_visible_frame(get_instance());
 	if (last_visible < 0) {
 		return false;
 	}
-	// Both numbers come from the same render-thread frame counter, so they compare directly. A
-	// value newer than "now" (the culler moved on between the two reads) counts as visible.
-	const int64_t last_cull = RS::get_singleton()->get_last_cull_frame();
 	return last_cull - last_visible < (int64_t)MAX(p_frames, 1);
 }
 

@@ -328,6 +328,9 @@ static String get_full_version_string() {
 	String hash = String(GODOT_VERSION_HASH);
 	if (!hash.is_empty()) {
 		hash = "." + hash.left(9);
+		if (GODOT_VERSION_DIRTY) {
+			hash += "-dirty"; // Concept Engine: built with uncommitted changes (concept_release.py refuses these).
+		}
 	}
 	return String(GODOT_VERSION_FULL_BUILD) + hash;
 }

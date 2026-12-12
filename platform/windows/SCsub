@@ -47,6 +47,15 @@ common_win_wrap = [
 ]
 
 env_wrap = env.Clone()
+if env["arch"] == "x86_64":
+    # Concept Engine: the console wrapper has no startup CPU check (only the main exe has one, below), and it
+    # includes no engine headers, so build it as plain x86_64 outside LTO: on a CPU without AVX2 it then still
+    # starts and runs the main exe, which shows the "this CPU is too old" message instead of crashing.
+    env_wrap.use_baseline_isa("x86-64", strip_lto=True)  # Concept Engine (methods.py).
+    # Its objects are no longer /GL, so drop the link-time code generation and PGO link flags too.
+    env_wrap["LINKFLAGS"] = [
+        f for f in env_wrap["LINKFLAGS"] if not str(f).startswith(("/LTCG", "/GENPROFILE", "/USEPROFILE"))
+    ]
 
 if env["arch"] == "x86_64" and env["library_type"] == "executable":
     env_cpp_check = env.Clone()

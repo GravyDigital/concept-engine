@@ -260,11 +260,29 @@ env.CommandNoCache(
     env.Run(core_builders.make_certs_header),
 )
 
-# Authors
-env.CommandNoCache("#core/authors.gen.h", "#AUTHORS.md", env.Run(core_builders.make_authors_header))
-
-# Donors
-env.CommandNoCache("#core/donors.gen.h", "#DONORS.md", env.Run(core_builders.make_donors_header))
+# Authors and donors. Concept Engine: Godot's AUTHORS.md and DONORS.md aren't in this repository, so the lists are
+# empty (the copyright headers and the license text still credit the Godot Engine contributors).
+env.CommandNoCache(
+    "#core/authors.gen.h",
+    env.Value(["AUTHORS_FOUNDERS", "AUTHORS_LEAD_DEVELOPERS", "AUTHORS_PROJECT_MANAGERS", "AUTHORS_DEVELOPERS"]),
+    env.Run(core_builders.make_empty_credits_header),
+)
+env.CommandNoCache(
+    "#core/donors.gen.h",
+    env.Value(
+        [
+            "DONORS_PATRONS",
+            "DONORS_SPONSORS_PLATINUM",
+            "DONORS_SPONSORS_GOLD",
+            "DONORS_SPONSORS_SILVER",
+            "DONORS_MEMBERS_DIAMOND",
+            "DONORS_MEMBERS_TITANIUM",
+            "DONORS_MEMBERS_PLATINUM",
+            "DONORS_MEMBERS_GOLD",
+        ]
+    ),
+    env.Run(core_builders.make_empty_credits_header),
+)
 
 # License
 env.CommandNoCache(
