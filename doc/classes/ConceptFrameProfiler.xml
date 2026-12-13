@@ -25,6 +25,9 @@
 		- [code]physics_step_messages[/code]: the message queue after the step.
 		- [code]physics_end_flush[/code], [code]physics_end_client_interp[/code]: [method SceneTree.iteration_end] with physics interpolation on.
 		- [code]frame_fti_start[/code], [code]frame_fti_end[/code]: once per rendered frame, the two physics interpolation passes in [method SceneTree.process] (count them against [code]frames[/code]).
+		- [code]frame_process[/code]: once per rendered frame, [method MainLoop._process] (every node's [method Node._process], scripts included) and the message queue after it.
+		- [code]frame_render[/code]: once per rendered frame, [method RenderingServer.sync] and the draw. With the default thread model the whole render runs here, on the main thread, GPU and vsync waits included. [constant Performance.TIME_PROCESS] counts it as process time, and reports the worst frame of each second, so this split shows how much of that figure is the game's own processing.
+		- [code]frame_render_wait[/code]: part of [code]frame_render[/code], the time the render waits for an earlier frame's GPU fence or for a swapchain image (vsync pacing, or a GPU-bound frame). Measured on the main thread only, so it stays 0 with a separate render thread.
 		Counters ([code]count[/code]): [code]transform_notifications[/code] (nodes sent [constant Node3D.NOTIFICATION_TRANSFORM_CHANGED]), [code]node3d_propagate[/code] (nodes a changed transform reached), [code]vi_set_transform[/code] (render instance transforms sent on a transform change, interpolation off), [code]vi_set_transform_fti[/code] (render instance transforms sent by interpolation), [code]fti_tick_nodes[/code] (nodes the interpolation pump touched), [code]fti_frame_nodes[/code] (nodes interpolated per frame).
 		Timers are read on the main thread only. A node processed on a thread group adds its time to whichever section the main thread is in.
 	</description>

@@ -5219,10 +5219,12 @@ bool Main::iteration() {
 	ConceptFrameProfiler::frame();
 
 	GodotProfileZoneGrouped(_profile_zone, "process");
+	uint64_t cfp_frame_t = ConceptFrameProfiler::begin();
 	if (OS::get_singleton()->get_main_loop()->process(process_step * time_scale)) {
 		exit = true;
 	}
 	message_queue->flush();
+	ConceptFrameProfiler::end(ConceptFrameProfiler::FRAME_PROCESS, cfp_frame_t);
 
 #ifndef NAVIGATION_2D_DISABLED
 	GodotProfileZoneGrouped(_profile_zone, "process 2D navigation");
@@ -5234,6 +5236,7 @@ bool Main::iteration() {
 #endif // NAVIGATION_3D_DISABLED
 
 	GodotProfileZoneGrouped(_profile_zone, "RenderingServer::sync");
+	cfp_frame_t = ConceptFrameProfiler::begin();
 	RenderingServer::get_singleton()->sync(); //sync if still drawing from previous frames.
 
 	GodotProfileZoneGrouped(_profile_zone, "RenderingServer::draw");
@@ -5266,6 +5269,7 @@ bool Main::iteration() {
 		}
 	}
 
+	ConceptFrameProfiler::end(ConceptFrameProfiler::FRAME_RENDER, cfp_frame_t);
 	process_ticks = OS::get_singleton()->get_ticks_usec() - process_begin;
 	process_max = MAX(process_ticks, process_max);
 	uint64_t frame_time = OS::get_singleton()->get_ticks_usec() - ticks;

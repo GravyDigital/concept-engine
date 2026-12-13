@@ -10,6 +10,10 @@
 //     var d: Dictionary = p.take()   # totals since the last take(), then zeroed
 //     # d.physics_frames, d.frames, d.usec[section], d.count[counter]
 //
+// The FRAME_PROCESS / FRAME_RENDER / FRAME_RENDER_WAIT split answers "how much of TIME_PROCESS is my game?":
+// Performance.TIME_PROCESS is the worst frame of each second of process + render (waits included), while these are
+// totals over every frame, so d.usec.frame_process / d.frames is the mean.
+//
 // Off by default. Off, each timed site is one load of a static bool and each counted site one more branch, so a
 // project that never turns it on pays nothing measurable. Timers are main-thread only; counters are atomic, since
 // transforms can be set from threaded process groups.
@@ -47,6 +51,11 @@ public:
 		PHYSICS_END_CLIENT_INTERP, // SceneTree::iteration_end: client-side interpolation (Camera3D etc.)
 		FRAME_FTI_START, // SceneTree::process: flush_transform_notifications + SceneTreeFTI::frame_update (start)
 		FRAME_FTI_END, // SceneTree::process: SceneTreeFTI::frame_update (end)
+		FRAME_PROCESS, // Main::iteration: MainLoop::process (every node's _process, scripts included) + the message queue
+		FRAME_RENDER, // Main::iteration: RenderingServer::sync + draw. With the default thread model this is the whole
+		// render on the main thread, vsync and GPU waits included; Performance.TIME_PROCESS counts it as process time.
+		FRAME_RENDER_WAIT, // Inside FRAME_RENDER: RenderingDevice waiting for an earlier frame's GPU fence or for a
+		// swapchain image (vsync pacing and GPU-bound waits). Main thread only: 0 with a separate render thread.
 		SECTION_MAX,
 	};
 

@@ -122,3 +122,5 @@ func _report(label: String, d: Dictionary) -> void:
 		print("   %-26s %8.0f /tick" % [c, float(d.count[c]) / frames])
 	check(d.physics_frames >= TICKS, "%s: physics ticks counted" % label)
 	check(d.usec.physics_total > 0 and parts <= d.usec.physics_total, "%s: the parts fit in the whole tick" % label)
+	check(d.frames > 0 and d.usec.frame_process > 0, "%s: frame process time counted" % label)
+	check(d.usec.frame_render_wait <= d.usec.frame_render, "%s: the render wait fits in the render" % label)

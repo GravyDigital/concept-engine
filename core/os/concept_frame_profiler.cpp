@@ -24,6 +24,9 @@ static const char *section_names[ConceptFrameProfiler::SECTION_MAX] = {
 	"physics_end_client_interp",
 	"frame_fti_start",
 	"frame_fti_end",
+	"frame_process",
+	"frame_render",
+	"frame_render_wait",
 };
 
 static const char *counter_names[ConceptFrameProfiler::COUNTER_MAX] = {
