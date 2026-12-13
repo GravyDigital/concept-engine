@@ -1204,6 +1204,13 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		}
 
 		while (surf) {
+			if (unlikely(concept_fill_holds) && surf->concept_extra && !surf->concept_pending.is_empty() && p_pass_mode != PASS_MODE_SHADOW && p_pass_mode != PASS_MODE_SHADOW_DP && _concept_extra_surface_held(surf, frame)) {
+				// Concept Engine: a new overlay or next pass on an object already drawn sits this frame out; the object
+				// itself is still drawn. Not in shadow passes: those wait as on stock, so cached shadows stay right.
+				surf = surf->next;
+				continue;
+			}
+
 			surf->sort.uses_forward_gi = 0;
 			surf->sort.uses_lightmap = 0;
 			surf->uses_lightmap_specular = false;
@@ -4597,6 +4604,7 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material(Geomet
 	sdcache->surface_shadow = surface_shadow ? surface_shadow : sdcache->surface;
 
 	sdcache->owner = ginstance;
+	sdcache->concept_extra = concept_adding_extra;
 
 	sdcache->next = ginstance->surface_caches;
 	ginstance->surface_caches = sdcache;
@@ -4649,7 +4657,10 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material_chain(
 		if (ginstance->data->dirty_dependencies) {
 			material_storage->material_update_dependency(next_pass, &ginstance->data->dependency_tracker);
 		}
+		const bool concept_was_extra = concept_adding_extra;
+		concept_adding_extra = true; // Concept Engine: a next pass is drawn over the material (_concept_extra_surface_held).
 		_geometry_instance_add_surface_with_material(ginstance, p_surface, material, next_pass.get_local_index(), material_storage->material_get_shader_id(next_pass), p_mesh);
+		concept_adding_extra = concept_was_extra;
 	}
 }
 
@@ -4690,7 +4701,9 @@ void RenderForwardClustered::_geometry_instance_add_surface(GeometryInstanceForw
 				material_storage->material_update_dependency(m_src, &ginstance->data->dependency_tracker);
 			}
 
+			concept_adding_extra = true; // Concept Engine: the overlay is drawn over the material (_concept_extra_surface_held).
 			_geometry_instance_add_surface_with_material_chain(ginstance, p_surface, material, m_src, p_mesh);
+			concept_adding_extra = false;
 		}
 	}
 }
@@ -5173,11 +5186,14 @@ void RenderForwardClustered::_mesh_generate_all_pipelines_for_surface_cache(Geom
 	surface.uses_depth = (p_surface_cache->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE | GeometryInstanceSurfaceDataCache::FLAG_PASS_SHADOW)) != 0;
 	surface.can_use_lightmap = p_surface_cache->owner->lightmap_instance.is_valid() || p_surface_cache->owner->lightmap_sh;
 
-	if (concept_draw_when_compiled && !p_surface_cache->owner->concept_drawn) {
-		// Concept Engine: remember what this precompile asked for, so the surface is drawn once it's all ready.
+	if (concept_draw_when_compiled && (!p_surface_cache->owner->concept_drawn || p_surface_cache->concept_extra)) {
+		// Concept Engine: remember what this precompile asked for, so the surface is drawn once it's all ready: a new
+		// object as a whole, or a new overlay or next pass on an object already drawn (_concept_extra_surface_held).
 		Vector<ShaderPipelinePair> pairs;
 		_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE, &pairs);
 		p_surface_cache->concept_pending.clear();
+		p_surface_cache->concept_extra_wait_usec = 0;
+		p_surface_cache->concept_extra_frame = UINT64_MAX;
 		for (const ShaderPipelinePair &pair : pairs) {
 			p_surface_cache->concept_pending.push_back({ pair.first, pair.second.hash() });
 		}
@@ -5233,6 +5249,43 @@ bool RenderForwardClustered::_concept_instance_compiling(GeometryInstanceForward
 	for (GeometryInstanceSurfaceDataCache *surf = p_instance->surface_caches; surf; surf = surf->next) {
 		surf->concept_pending.clear();
 	}
+	return false;
+}
+
+// Concept Engine: an overlay or next pass added to an object that's already drawn (a status effect on an enemy, say).
+// Holding the object would make it vanish, so only this extra pass sits out while a pipeline its precompile asked for
+// is still compiling: the object draws as before and the overlay appears from the first frame it's ready, at most
+// CONCEPT_DRAW_WHEN_COMPILED_MAX_USEC later (then it draws and waits as on stock). Decided once a frame.
+bool RenderForwardClustered::_concept_extra_surface_held(GeometryInstanceSurfaceDataCache *p_surface, uint64_t p_frame) {
+	if (p_surface->concept_extra_frame == p_frame) {
+		return p_surface->concept_extra_held;
+	}
+	p_surface->concept_extra_frame = p_frame;
+
+	bool compiling = false;
+	uint32_t i = 0;
+	while (i < p_surface->concept_pending.size()) {
+		const Pair<SceneShaderForwardClustered::ShaderData *, uint32_t> &pending = p_surface->concept_pending[i];
+		if (pending.first->pipeline_hash_map.is_pipeline_compiling(pending.second)) {
+			compiling = true;
+			break;
+		}
+		p_surface->concept_pending.remove_at_unordered(i); // Ready: no need to ask again.
+	}
+
+	if (compiling) {
+		const uint64_t now = OS::get_singleton()->get_ticks_usec();
+		if (p_surface->concept_extra_wait_usec == 0) {
+			p_surface->concept_extra_wait_usec = now;
+		}
+		if (now - p_surface->concept_extra_wait_usec < CONCEPT_DRAW_WHEN_COMPILED_MAX_USEC) {
+			p_surface->concept_extra_held = true;
+			return true;
+		}
+	}
+
+	p_surface->concept_pending.clear();
+	p_surface->concept_extra_held = false;
 	return false;
 }
 

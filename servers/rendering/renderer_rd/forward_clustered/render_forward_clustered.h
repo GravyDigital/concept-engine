@@ -570,8 +570,13 @@ private:
 		SelfList<GeometryInstanceSurfaceDataCache> compilation_all_element;
 
 		// Concept Engine: rendering/shader_compiler/draw_new_surfaces_when_compiled (see _concept_instance_compiling).
-		// The pipelines this surface's precompile asked for while its object hadn't been drawn yet.
+		// The pipelines this surface's precompile asked for while its object hadn't been drawn yet, or, for an extra
+		// pass (concept_extra), while it's new on an object already drawn.
 		LocalVector<Pair<SceneShaderForwardClustered::ShaderData *, uint32_t>> concept_pending;
+		bool concept_extra = false; // A material_overlay or next_pass surface, drawn over the object's own material.
+		bool concept_extra_held = false;
+		uint64_t concept_extra_frame = UINT64_MAX; // The frame concept_extra_held was decided for.
+		uint64_t concept_extra_wait_usec = 0; // When it was first held back (OS ticks), or 0.
 
 		GeometryInstanceSurfaceDataCache() :
 				compilation_dirty_element(this), compilation_all_element(this) {}
@@ -703,6 +708,8 @@ private:
 	static constexpr uint64_t CONCEPT_DRAW_WHEN_COMPILED_MAX_USEC = 5000000;
 	bool _concept_instance_compiling(GeometryInstanceForwardClustered *p_instance);
 	bool _concept_instance_held(GeometryInstanceForwardClustered *p_instance, uint64_t p_frame);
+	bool concept_adding_extra = false; // The surface being added is a material_overlay or next_pass one.
+	bool _concept_extra_surface_held(GeometryInstanceSurfaceDataCache *p_surface, uint64_t p_frame);
 	void _update_dirty_geometry_instances();
 	void _update_dirty_geometry_pipelines();
 

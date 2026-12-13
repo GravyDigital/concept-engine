@@ -325,6 +325,22 @@ Before this, DLSS reported "not enabled" and stayed off.
       the instance is drawn as on stock.
     - Once drawn, an instance is never held again. One that changes material waits for the compile as on stock, so it
       never disappears.
+    - **Overlays and next passes (added 2026-12-13, after Horde's export stalled 150-200 ms when a status overlay
+      first went on an enemy):** a `material_overlay` or `next_pass` surface (`concept_extra`, set through
+      `concept_adding_extra` in `_geometry_instance_add_surface`/`_with_material_chain`) that is new on an instance
+      already drawn records its precompile in `concept_pending` too. `_fill_render_list` skips just that surface
+      (`_concept_extra_surface_held`, decided once a frame, 5 s cap) while one is compiling; the instance's own
+      surfaces keep drawing. Not in shadow passes: those wait as on stock, so cached omni/spot shadows never miss it.
+    - Measured: Horde's export (release template, thread_model=2, empty user dir, 8 alternating pairs from one build
+      with a temporary switch) went from overlay stalls of 157-176 ms in 3 of 8 runs to none in 8 of 8. A scratch
+      scene adding 16 new overlays to drawn boxes: stock freezes 1.4 s; with the setting on the worst frame is about
+      0.2 s (the shaders' own compile) and the overlays appear 0.35-1.4 s later. Final pictures match stock.
+    - Game side: creating the objects with their overlays during loading, hidden or out of view, compiles the
+      pipelines first (worst frame 2-4 ms instead of 1.1 s in the scratch scene). Only with the setting on: with it
+      off, the hidden warm-up did nothing.
+    - Still open: a rarer 150-200 ms render-thread stall in Horde's export (about 1 run in 3, with or without this
+      change) inside `render viewport` with no pipeline or shader wait under it; it didn't show in 6 Tracy runs with
+      RenderingDevice zones, so it's timing-dependent. Worker threads were building scene pipelines at the time.
   - **Where it holds:** only in the camera render of a viewport that redraws every frame (`RenderingMethod::
     concept_render_repeats`, set by `RendererViewport::_draw_3d` unless the viewport updates once), at two
     `_fill_render_list` call sites: the main color fill and `_render_shadow_append`.
