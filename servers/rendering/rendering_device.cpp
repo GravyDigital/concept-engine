@@ -33,10 +33,10 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
-#include "core/os/concept_frame_profiler.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/object/class_db.h"
+#include "core/os/concept_frame_profiler.h"
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
 #include "core/templates/fixed_vector.h"
@@ -5531,7 +5531,7 @@ Error RenderingDevice::screen_prepare_for_drawing(DisplayServerEnums::WindowID p
 	}
 
 	bool resize_required = false;
-	const uint64_t cfp_t = Thread::is_main_thread() ? ConceptFrameProfiler::begin() : 0; // Concept Engine.
+	const uint64_t cfp_t = ConceptFrameProfiler::enabled ? ConceptFrameProfiler::begin_render_wait(Thread::is_main_thread()) : 0; // Concept Engine.
 	RDD::FramebufferID framebuffer = driver->swap_chain_acquire_framebuffer(main_queue, it->value, resize_required);
 	ConceptFrameProfiler::end(ConceptFrameProfiler::FRAME_RENDER_WAIT, cfp_t);
 	if (resize_required) {
@@ -8484,7 +8484,7 @@ void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
 
 	if (frames[p_frame].fence_signaled) {
 		GodotProfileZoneGroupedFirst(_profile_zone, "driver->fence_wait");
-		const uint64_t cfp_t = Thread::is_main_thread() ? ConceptFrameProfiler::begin() : 0; // Concept Engine.
+		const uint64_t cfp_t = ConceptFrameProfiler::enabled ? ConceptFrameProfiler::begin_render_wait(Thread::is_main_thread()) : 0; // Concept Engine.
 		driver->fence_wait(frames[p_frame].fence);
 		ConceptFrameProfiler::end(ConceptFrameProfiler::FRAME_RENDER_WAIT, cfp_t);
 		frames[p_frame].fence_signaled = false;

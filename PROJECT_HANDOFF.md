@@ -395,6 +395,21 @@ Before this, DLSS reported "not enabled" and stayed off.
   `physics_process`, `iteration_end`, `process`, `flush_transform_notifications`), `scene/main/scene_tree_fti.cpp`,
   `scene/3d/node_3d.cpp`, `scene/3d/visual_instance_3d.cpp`. Asked for by Dead Circuit, to find where BIG WAR
   64v64's physics time goes. Test: `frame_profiler_test.gd` (headless).
+  - **Per-frame split** (added 2026-12-13, for Horde): `frame_process` (`MainLoop::process` and the message queue),
+    `frame_render` (`RenderingServer::sync` + `draw`) and `frame_render_wait` (inside the render: `_stall_for_frame`'s
+    fence wait and the swapchain acquire in `screen_prepare_for_drawing`, timed only on the main thread and only
+    inside the render, via `ConceptFrameProfiler::in_render`; reviewed 2026-12-13).
+    - Why: `Performance.TIME_PROCESS` spans process + sync + draw and is the worst frame of each second. With the
+      default thread model the whole render is in it, vsync and GPU waits included.
+    - In Horde's late fight (Tracy, 180 Hz mailbox vsync) the "process" figure held 1.46 ms a frame of fence wait,
+      which was only vsync pacing.
+    - Hooks: `main/main.cpp` and `servers/rendering/rendering_device.cpp`.
+- **Tried and dropped (2026-12-13): skipping Skeleton3D's per-frame modifier update while every modifier is
+  inactive.** It behaved like stock (checked line for line), but a fair A/B (one test build, the skip switched by an
+  environment variable, 8 paired runs of 340 skeletons x 60 bones) found no gain: +7 µs a frame with inactive
+  modifiers (slower in 8 of 8 pairs), +3 µs with none, -1 µs with active ones. Stock's update for an inactive
+  modifier is already nearly free, and the active-modifier check costs more. An earlier "60 µs faster" came from
+  comparing a non-LTO test build with an LTO baseline: compare builds made with the same flags.
 - **Runtime differences that reach every game** (not opt-in, all harmless): the two exit fixes above;
   the interpolation pump on the render thread (only with `thread_model=2`);
   `version.py`'s name as Vulkan's `pEngineName` and as the NVIDIA OpenGL profile-name fallback; the two items just

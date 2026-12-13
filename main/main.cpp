@@ -5237,6 +5237,7 @@ bool Main::iteration() {
 
 	GodotProfileZoneGrouped(_profile_zone, "RenderingServer::sync");
 	cfp_frame_t = ConceptFrameProfiler::begin();
+	ConceptFrameProfiler::in_render = true;
 	RenderingServer::get_singleton()->sync(); //sync if still drawing from previous frames.
 
 	GodotProfileZoneGrouped(_profile_zone, "RenderingServer::draw");
@@ -5269,6 +5270,7 @@ bool Main::iteration() {
 		}
 	}
 
+	ConceptFrameProfiler::in_render = false;
 	ConceptFrameProfiler::end(ConceptFrameProfiler::FRAME_RENDER, cfp_frame_t);
 	process_ticks = OS::get_singleton()->get_ticks_usec() - process_begin;
 	process_max = MAX(process_ticks, process_max);

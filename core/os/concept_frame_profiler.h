@@ -30,7 +30,8 @@ class ConceptFrameProfiler : public Object {
 
 public:
 	// Timed sections. The PHYSICS_* ones run once per physics tick, in Main::iteration's physics loop, in this order;
-	// PHYSICS_TOTAL is the whole tick. The FRAME_* ones run once per rendered frame, in SceneTree::process.
+	// PHYSICS_TOTAL is the whole tick. The FRAME_* ones run once per rendered frame: FRAME_FTI_* in SceneTree::process,
+	// FRAME_PROCESS and FRAME_RENDER in Main::iteration.
 	enum Section {
 		PHYSICS_TOTAL,
 		PHYSICS_PREPARE_FLUSH, // SceneTree::iteration_prepare: flush_transform_notifications (interpolation on only)
@@ -55,7 +56,8 @@ public:
 		FRAME_RENDER, // Main::iteration: RenderingServer::sync + draw. With the default thread model this is the whole
 		// render on the main thread, vsync and GPU waits included; Performance.TIME_PROCESS counts it as process time.
 		FRAME_RENDER_WAIT, // Inside FRAME_RENDER: RenderingDevice waiting for an earlier frame's GPU fence or for a
-		// swapchain image (vsync pacing and GPU-bound waits). Main thread only: 0 with a separate render thread.
+		// swapchain image (vsync pacing and GPU-bound waits). Main thread only: 0 with a separate render thread and on
+		// the Compatibility renderer. A driver that blocks inside the present call isn't counted.
 		SECTION_MAX,
 	};
 
@@ -70,6 +72,9 @@ public:
 	};
 
 	static inline bool enabled = false;
+	// True while Main::iteration runs RenderingServer::sync and draw, so FRAME_RENDER_WAIT only counts the render's
+	// own waits (not a texture readback from a script, say).
+	static inline bool in_render = false;
 
 private:
 	static inline uint64_t usec[SECTION_MAX] = {};
@@ -87,6 +92,8 @@ public:
 
 	// Begin/end a timed section: `uint64_t t = begin(); ...; end(SECTION, t);`. begin() returns 0 when off.
 	static _FORCE_INLINE_ uint64_t begin() { return enabled ? _now() : 0; }
+	// begin() for FRAME_RENDER_WAIT: only inside the main thread's render.
+	static _FORCE_INLINE_ uint64_t begin_render_wait(bool p_main_thread) { return (enabled && in_render && p_main_thread) ? _now() : 0; }
 	static _FORCE_INLINE_ void end(Section p_section, uint64_t p_begin) {
 		if (p_begin) {
 			usec[p_section] += _now() - p_begin;
