@@ -482,9 +482,23 @@ void RenderingServerDefault::_thread_loop() {
 
 /* INTERPOLATION */
 
-void RenderingServerDefault::set_physics_interpolation_enabled(bool p_enabled) {
+// Concept Engine: set_physics_interpolation_enabled(), tick() and pre_draw() are queued to the render thread when
+// there is one (stock 4.8 RC 2 runs them on the calling thread). They update the canvas and the interpolated
+// MultiMeshes' buffers, so on the main thread they raced the render thread and every interpolated MultiMesh failed
+// RenderingDevice::buffer_update()'s render-thread check each frame. Queued, they run in the order they were called
+// relative to the commands around them. The render thread reads the interpolation fraction itself, as the
+// viewport code already does. Without a render thread they run directly, exactly as on stock.
+void RenderingServerDefault::_set_physics_interpolation_enabled(bool p_enabled) {
 	RSG::canvas->set_physics_interpolation_enabled(p_enabled);
 	RSG::scene->set_physics_interpolation_enabled(p_enabled);
+}
+
+void RenderingServerDefault::set_physics_interpolation_enabled(bool p_enabled) {
+	if (create_thread) {
+		command_queue.push(this, &RenderingServerDefault::_set_physics_interpolation_enabled, p_enabled);
+	} else {
+		_set_physics_interpolation_enabled(p_enabled);
+	}
 }
 
 /* EVENT QUEUING */
@@ -522,13 +536,29 @@ void RenderingServerDefault::draw(bool p_present, double frame_step) {
 	}
 }
 
-void RenderingServerDefault::tick() {
+void RenderingServerDefault::_tick() {
 	RSG::canvas->tick();
 	RSG::scene->tick();
 }
 
-void RenderingServerDefault::pre_draw(bool p_will_draw) {
+void RenderingServerDefault::tick() {
+	if (create_thread) {
+		command_queue.push(this, &RenderingServerDefault::_tick);
+	} else {
+		_tick();
+	}
+}
+
+void RenderingServerDefault::_pre_draw(bool p_will_draw) {
 	RSG::scene->pre_draw(p_will_draw);
+}
+
+void RenderingServerDefault::pre_draw(bool p_will_draw) {
+	if (create_thread) {
+		command_queue.push(this, &RenderingServerDefault::_pre_draw, p_will_draw);
+	} else {
+		_pre_draw(p_will_draw);
+	}
 }
 
 void RenderingServerDefault::_call_on_render_thread(const Callable &p_callable) {

@@ -93,6 +93,10 @@ class RenderingServerDefault : public RenderingServer {
 	void _draw_streamline(bool p_swap_buffers, double frame_step, void *p_frame_token);
 #endif
 	void _run_post_draw_steps();
+	// Concept Engine: the physics interpolation pump runs where the rest of the renderer does (see tick()).
+	void _tick();
+	void _pre_draw(bool p_will_draw);
+	void _set_physics_interpolation_enabled(bool p_enabled);
 	void _init();
 	void _finish();
 

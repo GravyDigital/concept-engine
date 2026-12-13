@@ -277,6 +277,15 @@ Before this, DLSS reported "not enabled" and stayed off.
     The RD frees a batch uniform set with its textures, and the cache frees it on eviction. Neither removed it
     from the CanvasTexture's list, so freeing the CanvasTexture freed it again ("Attempted to free invalid ID",
     five times on ConceptTest's exit).
+- **Stock 4.8 RC 2 bug fixed: physics interpolation with a separate render thread** (added 2026-12-13,
+  `servers/rendering/rendering_server_default.cpp`). `RenderingServer.tick()`, `pre_draw()` and
+  `set_physics_interpolation_enabled()` ran on the calling (main) thread. They update the canvas and every
+  interpolated MultiMesh's buffer, so with `thread_model=2` each interpolated MultiMesh failed
+  `RenderingDevice::buffer_update`'s render-thread check every frame ("This function (buffer_update) can only be
+  called from the render thread") and raced the render thread. With a render thread they're now queued to it, in
+  call order; with Safe they run directly, as on stock. Measured: 8 interpolated MultiMeshes of 500 boxes went
+  from 1752 errors and 18.3 ms a frame to none and 0.55 ms; Horde's 10:00 horde went from 8065 errors and 20 fps
+  to none, and from Safe's 388-524 fps average to 591-849 fps with the render thread.
 - **Branding:**
   - `version.py` name; icons and splash; editor theme defaults.
   - Editor data and config go in `%APPDATA%\Concept Engine` (`editor/file_system/editor_paths.cpp`), so the
@@ -325,6 +334,7 @@ Before this, DLSS reported "not enabled" and stayed off.
   `scene/3d/node_3d.cpp`, `scene/3d/visual_instance_3d.cpp`. Asked for by Dead Circuit, to find where BIG WAR
   64v64's physics time goes. Test: `frame_profiler_test.gd` (headless).
 - **Runtime differences that reach every game** (not opt-in, all harmless): the two exit fixes above;
+  the interpolation pump on the render thread (only with `thread_model=2`);
   `version.py`'s name as Vulkan's `pEngineName` and as the NVIDIA OpenGL profile-name fallback; the two items just
   above. Editor theme defaults live in `editor/themes/concept_theme_defaults.h`.
 
