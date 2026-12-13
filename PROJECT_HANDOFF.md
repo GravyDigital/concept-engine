@@ -404,6 +404,15 @@ Before this, DLSS reported "not enabled" and stayed off.
     - In Horde's late fight (Tracy, 180 Hz mailbox vsync) the "process" figure held 1.46 ms a frame of fence wait,
       which was only vsync pacing.
     - Hooks: `main/main.cpp` and `servers/rendering/rendering_device.cpp`.
+- **Looked at, not changed (2026-12-13): the hitch left with `draw_new_surfaces_when_compiled` on** (Horde, empty
+  shader cache, 7-9 s into the Vale fight, 20-30 ms in `scene->update`). Tracy with temporary zones: it isn't
+  pipelines (no draw waited for one after load). It's `MaterialStorage::_update_queued_materials` ->
+  `MaterialData::update_parameters` -> `ShaderRD::version_get_shader`, waiting 11-15 ms on the main thread for a new
+  shader's GLSL variants (32 variant compiles in one frame). The materials are made at runtime by the game (Horde's FX
+  shaders and StandardMaterial3D variants). Not deferred: the uniform set needs the compiled shader, and an object could
+  then draw before its material is ready (for an object already drawn, with the wrong look). Godot's on-disk shader
+  cache removes it from the second run on a machine; a game removes it on the first run by creating those materials
+  during loading.
 - **Tried and dropped (2026-12-13): skipping Skeleton3D's per-frame modifier update while every modifier is
   inactive.** It behaved like stock (checked line for line), but a fair A/B (one test build, the skip switched by an
   environment variable, 8 paired runs of 340 skeletons x 60 bones) found no gain: +7 µs a frame with inactive
