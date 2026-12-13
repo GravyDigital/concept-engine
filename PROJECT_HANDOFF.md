@@ -263,6 +263,19 @@ Before this, DLSS reported "not enabled" and stayed off.
 ---
 
 ## 3. Other engine changes
+- **Stock 4.8 RC 2 bug fixed: shader cache shared by two processes** (added 2026-12-13,
+  `servers/rendering/renderer_rd/shader_rd.cpp`). Copies of a game with the same name share
+  `user://shader_cache` (a second checkout, an editor run next to a test). A game writes cache files in place,
+  and Windows lets others read them meanwhile. So a process starting while another was writing could read a
+  half-written file, which has no checksum. Twice in Horde runs that overlapped another Horde starting up, a run
+  then logged "Uniforms were never supplied for set (4)" on about 50 draws a frame for the whole run (no engine
+  shader has a set 4: a garbage layout), at 8-14 fps; the next run was clean. An export shows no error, and the
+  bad draws are left to the GPU. Now `_save_to_cache` writes a temporary file and renames it into place, or drops
+  it if the rename fails (the file is then open in another process, which has a complete copy). A process that
+  loses the race to make a cache folder no longer turns its cache off for the run ("Unable to create shader
+  cache directory"). Not reproduced on demand: a hand-torn file was rejected and recompiled, so the exact
+  interleaving is unconfirmed. Checked: cold then warm run (164 files written, then 0 misses, no `.tmp` left);
+  four rounds of three games started together on an empty shared cache, 0 errors.
 - **Feature tag `concept_engine`** (added 2026-12-13, `core/os/os.cpp`): `OS.has_feature("concept_engine")` is
   always true, so a project can set values for this engine only through feature overrides that stock Godot
   ignores. Horde uses `rendering/driver/threads/thread_model=1` plus `thread_model.concept_engine=2`: stock 4.8

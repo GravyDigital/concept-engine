@@ -698,11 +698,27 @@ void ShaderRD::_save_to_cache(Version *p_version, int p_group) {
 	ERR_FAIL_COND(!shader_cache_user_dir_valid);
 	String api_safe_name = String(RD::get_singleton()->get_device_api_name()).validate_filename().to_lower();
 	const String &path = _get_cache_file_path(p_version, p_group, api_safe_name, true);
-	Ref<FileAccess> f = FileAccess::open(path, FileAccess::WRITE);
-	ERR_FAIL_COND(f.is_null());
-
-	PackedByteArray shader_cache_bytes = ShaderRD::save_shader_cache_bytes(group_to_variant_map[p_group], p_version->variant_data);
-	f->store_buffer(shader_cache_bytes);
+	// Concept Engine: written to a temporary file, then renamed into place. Written in place, another process using
+	// the same user:// folder (a second copy of the game, an editor run) could read it half-rewritten: the old file's
+	// variant sizes over the new file's bytes, which load without an error as a shader with a garbage layout
+	// ("Uniforms were never supplied for set (4)" on every draw for the rest of that run). If the rename fails (the
+	// file is open in another process), that process has a complete copy, so this one is dropped.
+	const String tmp_path = path + "." + itos(OS::get_singleton()->get_process_id()) + "." + itos(OS::get_singleton()->get_ticks_usec()) + ".tmp";
+	{
+		Ref<FileAccess> f = FileAccess::open(tmp_path, FileAccess::WRITE);
+		ERR_FAIL_COND(f.is_null());
+		PackedByteArray shader_cache_bytes = ShaderRD::save_shader_cache_bytes(group_to_variant_map[p_group], p_version->variant_data);
+		f->store_buffer(shader_cache_bytes);
+		if (f->get_error() != OK) {
+			f.unref();
+			DirAccess::remove_absolute(tmp_path);
+			ERR_FAIL_MSG(vformat("Couldn't write the shader cache file '%s'.", tmp_path));
+		}
+	}
+	Ref<DirAccess> da = DirAccess::create_for_path(path);
+	if (da.is_null() || da->rename(tmp_path, path) != OK) {
+		DirAccess::remove_absolute(tmp_path);
+	}
 }
 
 void ShaderRD::_allocate_placeholders(Version *p_version, int p_group) {
@@ -1055,7 +1071,7 @@ void ShaderRD::_initialize_cache() {
 
 			if (d->change_dir(name) != OK) {
 				Error err = d->make_dir(name);
-				if (err != OK) {
+				if (err != OK && !d->dir_exists(name)) { // Concept Engine: another process using the same user:// folder may have just made it.
 					shader_cache_user_dir_valid = false;
 					ERR_FAIL_MSG(vformat("Unable to create shader cache directory %s at %s.", name, shader_cache_user_dir));
 				}
@@ -1065,7 +1081,7 @@ void ShaderRD::_initialize_cache() {
 
 			if (d->change_dir(group_sha256[E.key]) != OK) {
 				Error err = d->make_dir(group_sha256[E.key]);
-				if (err != OK) {
+				if (err != OK && !d->dir_exists(group_sha256[E.key])) { // Concept Engine: as above.
 					shader_cache_user_dir_valid = false;
 					ERR_FAIL_MSG(vformat("Unable to create shader cache directory %s/%s at %s.", name, group_sha256[E.key], shader_cache_user_dir));
 				}
