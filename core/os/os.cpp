@@ -476,6 +476,12 @@ bool OS::has_feature(const String &p_feature) {
 		return _writing_movie;
 	}
 
+	// Concept Engine: lets a project set things for this engine only, such as
+	// `rendering/driver/threads/thread_model.concept_engine=2`, which stock Godot ignores.
+	if (p_feature == "concept_engine") {
+		return true;
+	}
+
 #ifdef DEBUG_ENABLED
 	if (p_feature == "debug") {
 		return true;

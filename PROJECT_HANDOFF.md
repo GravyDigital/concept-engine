@@ -263,6 +263,12 @@ Before this, DLSS reported "not enabled" and stayed off.
 ---
 
 ## 3. Other engine changes
+- **Feature tag `concept_engine`** (added 2026-12-13, `core/os/os.cpp`): `OS.has_feature("concept_engine")` is
+  always true, so a project can set values for this engine only through feature overrides that stock Godot
+  ignores. Horde uses `rendering/driver/threads/thread_model=1` plus `thread_model.concept_engine=2`: stock 4.8
+  with the separate render thread floods "buffer_update can only be called from the render thread" (fixed here).
+  Overrides are resolved when a setting is read (`get_setting_with_override`), so this one is in place by
+  `Main::setup2`. Exports keep override keys, so exported games resolve it at run time too.
 - **Pipeline cache:** back to stock (`update_pipeline_cache` and `_save_pipeline_cache`). The custom mutex and 2 s
   throttle were never A/B measured.
 - **`Node3D`:** stock (see section 5, "engine changes after the GPU-time work").
