@@ -156,6 +156,20 @@ public:
 		compilation_tasks.insert(p_key_hash, task_id);
 	}
 
+	// Concept Engine: whether the pipeline with this hash is still being compiled: false once its task has finished
+	// (whether it made the pipeline or failed), or if it was never asked for. Never waits.
+	bool is_pipeline_compiling(uint32_t p_key_hash) {
+		MutexLock local_lock(local_mutex);
+		if (!compilation_set.has(p_key_hash)) {
+			return false; // Never asked for, or cleared since (clear_pipelines() leaves finished tasks in compilation_tasks).
+		}
+		HashMap<uint32_t, WorkerThreadPool::TaskID>::ConstIterator task_it = compilation_tasks.find(p_key_hash);
+		if (task_it == compilation_tasks.end()) {
+			return false; // Done: added to the map, or waited for.
+		}
+		return !WorkerThreadPool::get_singleton()->is_task_completed(task_it->value);
+	}
+
 	void wait_for_pipeline(uint32_t p_key_hash) {
 		WorkerThreadPool::TaskID task_id_to_wait = WorkerThreadPool::INVALID_TASK_ID;
 

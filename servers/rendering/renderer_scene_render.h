@@ -39,6 +39,10 @@
 #include "servers/rendering/storage/render_scene_buffers.h"
 
 class RendererSceneRender {
+public:
+	// Concept Engine: true when this renderer may hold new instances back (draw_new_surfaces_when_compiled is on).
+	bool concept_holds_instances = false;
+
 private:
 	RendererEnvironmentStorage environment_storage;
 	RendererCompositorStorage compositor_storage;

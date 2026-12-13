@@ -569,6 +569,10 @@ private:
 		SelfList<GeometryInstanceSurfaceDataCache> compilation_dirty_element;
 		SelfList<GeometryInstanceSurfaceDataCache> compilation_all_element;
 
+		// Concept Engine: rendering/shader_compiler/draw_new_surfaces_when_compiled (see _concept_instance_compiling).
+		// The pipelines this surface's precompile asked for while its object hadn't been drawn yet.
+		LocalVector<Pair<SceneShaderForwardClustered::ShaderData *, uint32_t>> concept_pending;
+
 		GeometryInstanceSurfaceDataCache() :
 				compilation_dirty_element(this), compilation_all_element(this) {}
 	};
@@ -582,6 +586,11 @@ private:
 		GeometryInstanceLightmapSH *lightmap_sh = nullptr;
 
 		//used during rendering
+
+		// Concept Engine: rendering/shader_compiler/draw_new_surfaces_when_compiled (see _concept_instance_compiling).
+		bool concept_drawn = false;
+		uint64_t concept_wait_usec = 0; // When it was first held back (OS ticks), or 0.
+		uint64_t concept_frame = UINT64_MAX; // The frame concept_held was decided for: every pass in a frame agrees.
 
 		uint32_t gi_offset_cache = 0;
 		bool store_transform_cache = true;
@@ -686,6 +695,14 @@ private:
 	void _mesh_compile_pipeline_for_surface(SceneShaderForwardClustered::ShaderData *p_shader, void *p_mesh_surface, bool p_ubershader, bool p_instanced_surface, RSE::PipelineSource p_source, SceneShaderForwardClustered::ShaderData::PipelineKey &r_pipeline_key, Vector<ShaderPipelinePair> *r_pipeline_pairs = nullptr);
 	void _mesh_compile_pipelines_for_surface(const SurfacePipelineData &p_surface, const GlobalPipelineData &p_global, RSE::PipelineSource p_source, Vector<ShaderPipelinePair> *r_pipeline_pairs = nullptr);
 	void _mesh_generate_all_pipelines_for_surface_cache(GeometryInstanceSurfaceDataCache *p_surface_cache, const GlobalPipelineData &p_global);
+
+	// Concept Engine: rendering/shader_compiler/draw_new_surfaces_when_compiled (off by default; restart to change).
+	bool concept_draw_when_compiled = false;
+	bool concept_render_holds = false; // This scene render may hold new objects back (see _render_scene()).
+	bool concept_fill_holds = false; // The _fill_render_list() call being made may hold new objects back.
+	static constexpr uint64_t CONCEPT_DRAW_WHEN_COMPILED_MAX_USEC = 5000000;
+	bool _concept_instance_compiling(GeometryInstanceForwardClustered *p_instance);
+	bool _concept_instance_held(GeometryInstanceForwardClustered *p_instance, uint64_t p_frame);
 	void _update_dirty_geometry_instances();
 	void _update_dirty_geometry_pipelines();
 

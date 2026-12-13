@@ -309,6 +309,68 @@ Before this, DLSS reported "not enabled" and stayed off.
     lightmapped town and held 30-70 % of their live ambient, and the baked shade came out 5-12 luma darker.
   - Files: `scene_data_inc.glsl`, `render_scene_data_rd.h/.cpp`, `scene_forward_clustered.glsl`,
     `rendering_server.cpp` (GLOBAL_DEF_RST), `doc/classes/ProjectSettings.xml`.
+- **`rendering/shader_compiler/draw_new_surfaces_when_compiled`** (project setting, off by default, restart to change;
+  Forward+ only; added 2026-12-13). With it off, the renderer is stock.
+  - **The problem:** the first time a new shader is drawn, the frame waits for its ubershader pipeline
+    (`PipelineHashMapRD::get_pipeline(..., wait)` in `_render_list_template`).
+    - The driver builds that pipeline on a worker: Tracy measured 270 ms on average and up to 850 ms on a cold
+      cache, about 5 ms on a warm one.
+    - A smaller wait is the shader's SPIR-V compile, which `MaterialData::update_parameters` needs: 30-40 ms cold.
+  - **With the setting on:** a geometry instance that has never been drawn stays out of every render list (depth,
+    color, shadows) while any pipeline that its surfaces' precompile (`_mesh_generate_all_pipelines_for_surface_cache`)
+    asked for is still compiling, and is drawn from the first frame they're all ready.
+    - The check is `PipelineHashMapRD::is_pipeline_compiling` (new, never waits) over each surface's
+      `concept_pending`.
+    - The hold lasts at most 5 s, measured in time rather than frames, because a fast scene runs 3,000 fps. After that
+      the instance is drawn as on stock.
+    - Once drawn, an instance is never held again. One that changes material waits for the compile as on stock, so it
+      never disappears.
+  - **Where it holds:** only in the camera render of a viewport that redraws every frame (`RenderingMethod::
+    concept_render_repeats`, set by `RendererViewport::_draw_3d` unless the viewport updates once), at two
+    `_fill_render_list` call sites: the main color fill and `_render_shadow_append`.
+    - Reflection probes, UPDATE_ONCE viewports (editor thumbnails), `_render_uv2` (lightmap bakes), `_render_material`,
+      SDFGI and particle heightfields keep what they draw, so they wait for pipelines as on stock.
+    - The decision is made once per instance per frame (`concept_frame`, `RenderGeometryInstance::concept_held`), so
+      every pass and viewport in a frame agrees.
+    - Omni and spot shadows are cached until something dirties them. After `render_scene`, `RendererSceneCull` marks a
+      light's shadow dirty if any caster in it was held (`concept_shadow_light[]`), so it's redrawn until the caster
+      is shown.
+    - `is_pipeline_compiling` treats a finished task as done even when it failed to make a pipeline, so a broken
+      shader doesn't hold its object for 5 s.
+  - **Look checks (2026-12-13):**
+    - A scratch scene with static omni and spot lights, new-shader casters on and off screen, and an UPDATE_ONCE
+      SubViewport is pixel-identical to stock with the setting off and on, on a cold cache.
+    - With the pre-review behaviour forced, the same check lost 5,998 px of shadow and the SubViewport came out empty.
+    - Horde (Vale, fixed 60 fps, seed 11) screenshots at 0.4, 1 and 2 s differ from stock no more than two stock
+      runs differ from each other.
+    - In Horde with the setting on, no object was held on screen for more than 90 ms.
+  - **Known effect:** a frame captured from an always-updating viewport right after a new object is added, or a Movie
+    Maker recording, can show the object a few frames later than stock. Nothing can tell those captures apart.
+  - **Reviewed** twice by a separate session (2026-12-13); the second review found no bugs in the fixes.
+  - **What it doesn't fix:** the SPIR-V wait in the material update. Deferring that was tried and dropped: an
+    already-drawn instance switching to the material could then draw without its uniform set.
+  - **Measured** (scratch micro test, 24 never-seen materials on new boxes; 1.5 s apart cold, 0.4 s apart warm):
+    | Shader cache | Setting off | Setting on |
+    | --- | --- | --- |
+    | Cold, worst frame of the run | 778 ms | 47 ms |
+    | Warm, first frame of a new material | 5.9-7.5 ms | 4.6-5.5 ms |
+
+    A new object appears as soon as with the setting off, about 400 ms on average cold.
+  - **Tests:** all `tests/concept` suites pass with the setting off and on.
+  - **Files:** `render_forward_clustered.cpp/.h` (`_concept_instance_compiling`, the gate at the top of the
+    `_fill_render_list` instance loop, `concept_pending` on the surface cache, and `concept_drawn` /
+    `concept_wait_usec` / `concept_frame` on the instance), `pipeline_hash_map_rd.h`, `rendering_server.cpp` (GLOBAL_DEF_RST),
+    `rendering_method.h`, `renderer_viewport.cpp`, `renderer_geometry_instance.h`, `renderer_scene_render.h`,
+    `renderer_scene_cull.cpp/.h`,
+    `doc/classes/ProjectSettings.xml`.
+  - **Not covered:** the Mobile renderer, and particle process materials.
+  - **Profiling with Tracy:** build `profile=custom.py d3d12=no lto=none extra_suffix=tracy profiler=tracy
+    profiler_path=<tracy 0.15 source> profiler_sample_callstack=yes debug_symbols=yes`, then capture with
+    `tracy-capture -o x.tracy -f -a 127.0.0.1`.
+    - The viewer and source must be the same version.
+    - With callstacks on, a capture takes minutes to save.
+    - Without `profiler_record_on_demand`, the game buffers every zone until a profiler connects, and won't exit until
+      one has.
 - **`RenderingServer.viewport_sdfgi_sample`:** reads SDFGI's light at given points, as the renderer would
   (section 5). The live-GI bake uses it. At most 4,194,240 points per call (65535 × 64); a failed read-back
   returns zeros.

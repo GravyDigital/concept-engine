@@ -39,6 +39,10 @@
 // API definition for our RenderGeometryInstance class so we can expose this through GDExtension in the near future
 class RenderGeometryInstance {
 public:
+	// Concept Engine: rendering/shader_compiler/draw_new_surfaces_when_compiled. True while the renderer is holding
+	// this new instance back (left out of this frame's renders) because its pipelines are still compiling.
+	bool concept_held = false;
+
 	virtual ~RenderGeometryInstance() {}
 
 	virtual void _mark_dirty() = 0;

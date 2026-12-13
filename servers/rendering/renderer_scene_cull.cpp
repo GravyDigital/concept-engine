@@ -2547,6 +2547,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 					p_scenario->indexers[Scenario::INDEXER_GEOMETRY].convex_query(planes.ptr(), planes.size(), points.ptr(), points.size(), cull_convex);
 
 					RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[max_shadows_used++];
+					concept_shadow_light[max_shadows_used - 1] = p_instance; // Concept Engine.
 
 					if (!light->is_shadow_update_full()) {
 						light_culler->cull_regular_light(instance_shadow_cull_result);
@@ -2631,6 +2632,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 					p_scenario->indexers[Scenario::INDEXER_GEOMETRY].convex_query(planes.ptr(), planes.size(), points.ptr(), points.size(), cull_convex);
 
 					RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[max_shadows_used++];
+					concept_shadow_light[max_shadows_used - 1] = p_instance; // Concept Engine.
 
 					if (!light->is_shadow_update_full()) {
 						light_culler->cull_regular_light(instance_shadow_cull_result);
@@ -2700,6 +2702,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 			p_scenario->indexers[Scenario::INDEXER_GEOMETRY].convex_query(planes.ptr(), planes.size(), points.ptr(), points.size(), cull_convex);
 
 			RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[max_shadows_used++];
+			concept_shadow_light[max_shadows_used - 1] = p_instance; // Concept Engine.
 
 			if (!light->is_shadow_update_full()) {
 				light_culler->cull_regular_light(instance_shadow_cull_result);
@@ -2767,6 +2770,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 			p_scenario->indexers[Scenario::INDEXER_GEOMETRY].convex_query(planes.ptr(), planes.size(), points.ptr(), points.size(), cull_convex);
 
 			RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[max_shadows_used++];
+			concept_shadow_light[max_shadows_used - 1] = p_instance; // Concept Engine.
 
 			if (!light->is_shadow_update_full()) {
 				light_culler->cull_regular_light(instance_shadow_cull_result);
@@ -3631,6 +3635,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 					continue;
 				}
 				render_shadow_data[max_shadows_used].light = cull.shadows[i].light_instance;
+				concept_shadow_light[max_shadows_used] = nullptr; // Concept Engine: directional shadows are drawn every frame.
 				render_shadow_data[max_shadows_used].pass = j;
 				render_shadow_data[max_shadows_used].instances.merge_unordered(scene_cull_result.directional_shadows[i].cascade_geometry_instances[j]);
 				max_shadows_used++;
@@ -3852,6 +3857,25 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 	if (p_viewport.is_valid()) {
 		RSG::viewport->viewport_set_prev_camera_data(p_viewport, p_camera_data);
+	}
+
+	if (unlikely(scene_render->concept_holds_instances) && concept_render_repeats && p_reflection_probe.is_null()) {
+		// Concept Engine: draw_new_surfaces_when_compiled. An omni or spot shadow is kept until something marks it
+		// dirty, so one drawn while a caster was held back would stay without it. Draw it again next frame, until
+		// every caster is drawn.
+		for (uint32_t i = 0; i < max_shadows_used; i++) {
+			Instance *light_instance = concept_shadow_light[i];
+			if (light_instance == nullptr) {
+				continue;
+			}
+			const PagedArray<RenderGeometryInstance *> &casters = render_shadow_data[i].instances;
+			for (uint64_t j = 0; j < casters.size(); j++) {
+				if (casters[j]->concept_held) {
+					static_cast<InstanceLightData *>(light_instance->base_data)->make_shadow_dirty();
+					break;
+				}
+			}
+		}
 	}
 
 	for (uint32_t i = 0; i < max_shadows_used; i++) {

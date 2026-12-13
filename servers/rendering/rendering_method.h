@@ -48,6 +48,11 @@ class RenderSceneBuffers;
 
 class RenderingMethod {
 public:
+	// Concept Engine: true only while RendererViewport renders the camera of a viewport that redraws every frame (not
+	// one set to update once), so draw_new_surfaces_when_compiled holds new objects back only where they're drawn
+	// again a frame later. Everything else (probes, bakes, previews, one-shot viewports) waits for pipelines as stock.
+	bool concept_render_repeats = false;
+
 	virtual RID camera_allocate() = 0;
 	virtual void camera_initialize(RID p_rid) = 0;
 

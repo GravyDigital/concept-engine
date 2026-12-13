@@ -31,6 +31,7 @@
 #include "render_forward_clustered.h"
 
 #include "core/config/project_settings.h"
+#include "core/os/os.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
@@ -1050,6 +1051,11 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 	for (int i = 0; i < (int)p_render_data->instances->size(); i++) {
 		GeometryInstanceForwardClustered *inst = static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i]);
 
+		if (unlikely(concept_fill_holds) && !inst->concept_drawn && _concept_instance_held(inst, frame)) {
+			// Concept Engine: a new object whose pipelines are still compiling sits this frame out, in every pass.
+			continue;
+		}
+
 		Vector3 center = inst->transform.origin;
 		if (p_render_data->scene_data->cam_orthogonal) {
 			if (inst->use_aabb_center) {
@@ -1859,6 +1865,11 @@ void RenderForwardClustered::_process_sss(Ref<RenderSceneBuffersRD> p_render_buf
 void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
 	scene_state.used_uniform_buffer_count = 0;
 
+	// Concept Engine: draw_new_surfaces_when_compiled holds new objects back only in the camera render of a viewport
+	// that redraws every frame (and that render's shadows), never in a reflection probe, a one-shot viewport, a bake or
+	// SDFGI voxelizing, which are kept as drawn. Those wait for pipelines as stock does.
+	concept_render_holds = concept_draw_when_compiled && RSG::scene->concept_render_repeats && p_render_data->reflection_probe.is_null();
+
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 
 	ERR_FAIL_NULL(p_render_data);
@@ -2089,7 +2100,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	// May have changed due to the above (light buffer enlarged, as an example).
 	_update_render_base_uniform_set();
 
+	concept_fill_holds = concept_render_holds;
 	_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, using_sdfgi, using_sdfgi || using_voxelgi, using_motion_pass);
+	concept_fill_holds = false;
 	render_list[RENDER_LIST_OPAQUE].sort_by_key();
 	render_list[RENDER_LIST_MOTION].sort_by_key();
 	render_list[RENDER_LIST_ALPHA].sort_by_reverse_depth_and_priority();
@@ -3136,7 +3149,9 @@ void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const Page
 	PassMode pass_mode = p_use_dp ? PASS_MODE_SHADOW_DP : PASS_MODE_SHADOW;
 
 	uint32_t render_list_from = render_list[RENDER_LIST_SECONDARY].elements.size();
+	concept_fill_holds = concept_render_holds; // Concept Engine: shadows drawn for this scene render.
 	_fill_render_list(RENDER_LIST_SECONDARY, &render_data, pass_mode, false, false, false, true);
+	concept_fill_holds = false;
 	uint32_t render_list_size = render_list[RENDER_LIST_SECONDARY].elements.size() - render_list_from;
 	render_list[RENDER_LIST_SECONDARY].sort_by_key_range(render_list_from, render_list_size);
 	_fill_instance_data(RENDER_LIST_SECONDARY, p_render_info ? p_render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_SHADOW] : (int *)nullptr, render_list_from, render_list_size, false);
@@ -5157,7 +5172,68 @@ void RenderForwardClustered::_mesh_generate_all_pipelines_for_surface_cache(Geom
 	surface.uses_transparent = uses_alpha_pass || uses_fade;
 	surface.uses_depth = (p_surface_cache->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE | GeometryInstanceSurfaceDataCache::FLAG_PASS_SHADOW)) != 0;
 	surface.can_use_lightmap = p_surface_cache->owner->lightmap_instance.is_valid() || p_surface_cache->owner->lightmap_sh;
+
+	if (concept_draw_when_compiled && !p_surface_cache->owner->concept_drawn) {
+		// Concept Engine: remember what this precompile asked for, so the surface is drawn once it's all ready.
+		Vector<ShaderPipelinePair> pairs;
+		_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE, &pairs);
+		p_surface_cache->concept_pending.clear();
+		for (const ShaderPipelinePair &pair : pairs) {
+			p_surface_cache->concept_pending.push_back({ pair.first, pair.second.hash() });
+		}
+		return;
+	}
+
 	_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE);
+}
+
+// Concept Engine: rendering/shader_compiler/draw_new_surfaces_when_compiled. Stock draws a new object at once, and if
+// an ubershader pipeline it needs is still compiling (the driver can take most of a second for a new shader, see
+// PROJECT_HANDOFF.md) the frame waits for it. With the setting on, an object that hasn't been drawn yet stays out of
+// every render list (depth, color, shadows) while a pipeline its surfaces' precompile asked for is still compiling, and
+// is drawn from the first frame they're all ready. Never waits. After CONCEPT_DRAW_WHEN_COMPILED_MAX_USEC (5 s) held
+// back it is drawn anyway (and waits as stock would). Once drawn it is never held again, so an object that changes
+// material, or gets a new surface, waits as on stock instead of disappearing.
+bool RenderForwardClustered::_concept_instance_held(GeometryInstanceForwardClustered *p_instance, uint64_t p_frame) {
+	// Decided once a frame, so the shadow, depth and color passes and every viewport agree on it.
+	if (p_instance->concept_frame != p_frame) {
+		p_instance->concept_frame = p_frame;
+		p_instance->concept_held = _concept_instance_compiling(p_instance);
+	}
+	return p_instance->concept_held;
+}
+
+bool RenderForwardClustered::_concept_instance_compiling(GeometryInstanceForwardClustered *p_instance) {
+	bool compiling = false;
+	for (GeometryInstanceSurfaceDataCache *surf = p_instance->surface_caches; surf && !compiling; surf = surf->next) {
+		uint32_t i = 0;
+		while (i < surf->concept_pending.size()) {
+			const Pair<SceneShaderForwardClustered::ShaderData *, uint32_t> &pending = surf->concept_pending[i];
+			if (pending.first->pipeline_hash_map.is_pipeline_compiling(pending.second)) {
+				compiling = true;
+				break;
+			}
+			surf->concept_pending.remove_at_unordered(i); // Ready: no need to ask again.
+		}
+	}
+
+	if (compiling) {
+		const uint64_t now = OS::get_singleton()->get_ticks_usec();
+		if (p_instance->concept_wait_usec == 0) {
+			p_instance->concept_wait_usec = now;
+			return true;
+		}
+		if (now - p_instance->concept_wait_usec < CONCEPT_DRAW_WHEN_COMPILED_MAX_USEC) {
+			return true;
+		}
+		// Held back for long enough: draw it, as stock would.
+	}
+
+	p_instance->concept_drawn = true;
+	for (GeometryInstanceSurfaceDataCache *surf = p_instance->surface_caches; surf; surf = surf->next) {
+		surf->concept_pending.clear();
+	}
+	return false;
 }
 
 void RenderForwardClustered::_update_dirty_geometry_instances() {
@@ -5448,6 +5524,10 @@ RenderForwardClustered::RenderForwardClustered() {
 		if (lightmap_probe_ambient) {
 			defines += "\n#define LIGHTMAP_PROBE_AMBIENT\n";
 		}
+
+		// Concept Engine (off by default; needs a restart): see _concept_instance_compiling().
+		concept_draw_when_compiled = GLOBAL_GET("rendering/shader_compiler/draw_new_surfaces_when_compiled");
+		concept_holds_instances = concept_draw_when_compiled;
 
 		bool multi_bounce_occlusion = GLOBAL_GET("rendering/lights_and_shadows/multi_bounce_occlusion/enabled");
 		if (multi_bounce_occlusion) {
