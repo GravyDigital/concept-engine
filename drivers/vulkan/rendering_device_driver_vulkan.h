@@ -405,7 +405,21 @@ private:
 	struct Fence {
 		VkFence vk_fence = VK_NULL_HANDLE;
 		CommandQueue *queue_signaled_from = nullptr;
+		// Concept Engine: what the last submission that signals this fence waited on, for the log line
+		// fence_wait() writes when the GPU hasn't finished it after a few seconds (see _concept_report_fence_stall()).
+		uint64_t concept_submit_usec = 0;
+		uint32_t concept_wait_image_semaphores = 0;
+		uint32_t concept_wait_other_semaphores = 0;
+		uint32_t concept_signal_semaphores = 0;
+		uint32_t concept_swap_chains = 0;
+		int32_t concept_present_result = 0;
+		bool concept_present_via_streamline = false;
 	};
+
+	// Concept Engine: the result of the last swapchain image acquire, for the fence stall log line.
+	int32_t concept_last_acquire_result = 0;
+	bool concept_last_acquire_via_streamline = false;
+	void _concept_report_fence_stall(const Fence *p_fence, uint64_t p_waited_usec);
 
 public:
 	virtual FenceID fence_create() override final;

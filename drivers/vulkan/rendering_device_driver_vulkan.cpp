@@ -33,6 +33,7 @@
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/os/os.h"
+#include "core/os/thread.h"
 #include "core/templates/fixed_vector.h"
 #include "drivers/vulkan/vulkan_hooks.h"
 
@@ -3369,7 +3370,18 @@ Error RenderingDeviceDriverVulkan::fence_wait(FenceID p_fence) {
 	Fence *fence = (Fence *)(p_fence.id);
 	VkResult fence_status = vkGetFenceStatus(vk_device, fence->vk_fence);
 	if (fence_status == VK_NOT_READY) {
-		VkResult err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, UINT64_MAX);
+		// Concept Engine: wait 5 s first, so a GPU queue that never reaches this fence (for example one waiting on a
+		// semaphore nothing will signal, which Windows doesn't treat as a GPU hang) leaves an error in the log saying what
+		// the submission waited on, instead of a silent freeze. Then wait without a limit, as stock does.
+		const uint64_t concept_wait_start = OS::get_singleton()->get_ticks_usec();
+		VkResult err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, 5'000'000'000ULL);
+		if (err == VK_TIMEOUT) {
+			_concept_report_fence_stall(fence, OS::get_singleton()->get_ticks_usec() - concept_wait_start);
+			err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, UINT64_MAX);
+			if (err == VK_SUCCESS) {
+				ERR_PRINT(vformat("Vulkan fence stall ended: the GPU finished the submission after %.1f s.", double(OS::get_singleton()->get_ticks_usec() - concept_wait_start) / 1000000.0));
+			}
+		}
 		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, FAILED, vformat("Couldn't wait for Vulkan fence (VkResult error %d).", err));
 	}
 
@@ -3394,6 +3406,33 @@ Error RenderingDeviceDriverVulkan::fence_wait(FenceID p_fence) {
 	}
 
 	return OK;
+}
+
+void RenderingDeviceDriverVulkan::_concept_report_fence_stall(const Fence *p_fence, uint64_t p_waited_usec) {
+	// Concept Engine: one error line (errors flush the log file) when the GPU hasn't reached a fence after 5 s.
+	// The wait semaphores are the likeliest cause: an acquire semaphore whose image never came, or a semaphore from
+	// another queue (transfer) or from Streamline that is never signaled.
+	const VkResult status = vkGetFenceStatus(vk_device, p_fence->vk_fence);
+	const uint32_t image_semaphores_tied = [&]() {
+		uint32_t n = 0;
+		if (p_fence->queue_signaled_from != nullptr) {
+			for (const Pair<Fence *, uint32_t> &pair : p_fence->queue_signaled_from->image_semaphores_for_fences) {
+				n += pair.first == p_fence ? 1 : 0;
+			}
+		}
+		return n;
+	}();
+	const double since_submit = p_fence->concept_submit_usec != 0 ? double(OS::get_singleton()->get_ticks_usec() - p_fence->concept_submit_usec) / 1000000.0 : -1.0;
+	ERR_PRINT(vformat("Vulkan fence stall: the GPU hasn't finished a submission after %.1f s (submitted %.1f s ago; fence status %d). "
+					  "That submission waited on %d swapchain image semaphore(s) and %d other semaphore(s) (an earlier submission of the same frame "
+					  "may have waited on the image), signals %d, presented %d swapchain(s) "
+					  "(present result %d%s). Last image acquire result %d%s. Image semaphores tied to this fence: %d. "
+					  "On %s thread. Waiting on without a limit.",
+			double(p_waited_usec) / 1000000.0, since_submit, int(status),
+			p_fence->concept_wait_image_semaphores, p_fence->concept_wait_other_semaphores, p_fence->concept_signal_semaphores,
+			p_fence->concept_swap_chains, p_fence->concept_present_result, p_fence->concept_present_via_streamline ? ", through Streamline" : "",
+			concept_last_acquire_result, concept_last_acquire_via_streamline ? " (through Streamline)" : "", image_semaphores_tied,
+			Thread::is_main_thread() ? "the main" : "a non-main"));
 }
 
 void RenderingDeviceDriverVulkan::fence_free(FenceID p_fence) {
@@ -3586,6 +3625,17 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 		}
 		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, FAILED, vformat("Couldn't submit to Vulkan queue (VkResult error %d).", err));
 
+		if (fence != nullptr) {
+			// Concept Engine: for the fence stall log line (see fence_wait()).
+			fence->concept_submit_usec = OS::get_singleton()->get_ticks_usec();
+			fence->concept_wait_image_semaphores = wait_semaphores.size() - p_wait_semaphores.size();
+			fence->concept_wait_other_semaphores = p_wait_semaphores.size();
+			fence->concept_signal_semaphores = signal_semaphores.size();
+			fence->concept_swap_chains = p_swap_chains.size();
+			fence->concept_present_result = VK_SUCCESS;
+			fence->concept_present_via_streamline = false;
+		}
+
 		if (fence != nullptr && !command_queue->pending_semaphores_for_fence.is_empty()) {
 			fence->queue_signaled_from = command_queue;
 
@@ -3640,6 +3690,16 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 #endif
 
 		device_queue.submit_mutex.unlock();
+
+		if (fence != nullptr && p_cmd_buffers.size() > 0) {
+			// Concept Engine: for the fence stall log line (see fence_wait()).
+			fence->concept_present_result = err;
+			for (uint32_t i = 0; i < p_swap_chains.size(); i++) {
+				if (_is_streamline_main_surface(((const SwapChain *)(p_swap_chains[i].id))->surface)) {
+					fence->concept_present_via_streamline = true;
+				}
+			}
+		}
 
 		// Set the index to an invalid value. If any of the swap chains returned out of date, indicate it should be resized the next time it's acquired.
 		bool any_result_is_out_of_date = false;
@@ -4370,6 +4430,8 @@ RDD::FramebufferID RenderingDeviceDriverVulkan::swap_chain_acquire_framebuffer(C
 	swap_chain->command_queues_acquired_semaphores.push_back(semaphore_index);
 
 	err = _swap_chain_functions(swap_chain->surface).AcquireNextImageKHR(vk_device, swap_chain->vk_swapchain, UINT64_MAX, semaphore, VK_NULL_HANDLE, &swap_chain->image_index);
+	concept_last_acquire_result = err; // Concept Engine: for the fence stall log line (see fence_wait()).
+	concept_last_acquire_via_streamline = _is_streamline_main_surface(swap_chain->surface);
 	if (err == VK_ERROR_OUT_OF_DATE_KHR) {
 		// Out of date leaves the semaphore in a signaled state that will never finish, so it's necessary to recreate it.
 		bool semaphore_recreated = _recreate_image_semaphore(command_queue, semaphore_index, true);

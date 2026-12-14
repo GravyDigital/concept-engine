@@ -263,6 +263,19 @@ Before this, DLSS reported "not enabled" and stayed off.
 ---
 
 ## 3. Other engine changes
+- **Frame fence stall log** (added 2026-12-14, `drivers/vulkan/rendering_device_driver_vulkan.{h,cpp}`).
+  `fence_wait` first waits 5 s, then without a limit as stock. If the 5 s pass, it logs one error, "Vulkan fence
+  stall: ...", with what the fence's submission waited on (swapchain image semaphores, other semaphores), how
+  many swapchains it presented and the present result, whether Streamline presented it, the last image acquire
+  result, and the thread; a second error says when the stall ended. Errors flush godot.log, so a freeze leaves
+  the line on disk. Why: Horde froze on concept-bfade5e (14 Dec, DLSS SR on, separate render thread): the PDB
+  rebuild of that release put the render thread in `_stall_for_frame` -> `fence_wait` (vkWaitForFences with no
+  limit), every other thread idle, no TDR, nothing in the log: a GPU queue waiting on something never signaled.
+  Cost: a few integer stores per submit; a normal frame never waits 5 s (Windows resets a GPU after 2 s of work).
+  Checked: with the limit forced to 1 ms in a test build, 30 lines in 600 Horde frames with sensible values
+  (the frame fences show 1 swapchain presented through Streamline, 1 image semaphore tied to the fence);
+  without it, 0 lines. To read a release dump: `bin/godot.windows.editor.x86_64.sym.{exe,pdb}` is bfade5e rebuilt
+  with `debug_symbols=yes extra_suffix=sym linkflags=/OPT:ICF`; its function table matches the release exe.
 - **Stock 4.8 RC 2 bug fixed: shader cache shared by two processes** (added 2026-12-13,
   `servers/rendering/renderer_rd/shader_rd.cpp`). Copies of a game with the same name share
   `user://shader_cache` (a second checkout, an editor run next to a test). A game writes cache files in place,
