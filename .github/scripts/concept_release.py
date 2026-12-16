@@ -85,6 +85,7 @@ def pack(path: Path, exes: list[str], dlls: list[str] = DLLS) -> str:
             info.compress_type = zipfile.ZIP_DEFLATED
             if not name.endswith((".exe", ".dll")):
                 info.external_attr = (0o100755 << 16)   # a Linux binary keeps its executable bit when unzipped
+                info.create_system = 3   # Unix: unzip tools only apply the mode bits of entries made on Unix
             with open(BIN / name, "rb") as f:
                 z.writestr(info, f.read(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
     h = hashlib.sha256()
