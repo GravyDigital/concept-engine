@@ -1538,6 +1538,19 @@ GDScript::~GDScript() {
 	}
 
 	clear();
+
+	// Concept Engine (stock 4.8 RC 2 bug): a lambda or method Callable can outlive its script, for example one kept
+	// in another script's static variable, which GDScriptLanguage::finish() clears after this script is gone.
+	// clear() only nulls their function; they stayed linked in func_ptrs_to_update, freed with this script, so their
+	// destructor erased an element of a freed list (a double free: glibc aborts the game on exit on Linux). Unlink
+	// them here, so their destructor has nothing to erase.
+	{
+		MutexLock lock(func_ptrs_to_update_mutex);
+		for (UpdatableFuncPtr *updatable : func_ptrs_to_update) {
+			updatable->list_element = nullptr;
+		}
+		func_ptrs_to_update.clear();
+	}
 }
 
 //////////////////////////////

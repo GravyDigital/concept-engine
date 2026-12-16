@@ -58,7 +58,12 @@ than glibc 2.34, so it runs on SteamOS and on desktop Linux from that up. Build 
 About 5 minutes with full LTO; the result is `bin/godot.linuxbsd.template_release.x86_64`. Differences from the
 Windows template: no `x86_64_avx2`, `use_mimalloc` or PGO (SConstruct refuses them off Windows/MSVC; the profile
 turns them off because SConstruct always reads `custom.py` first), and no Streamline or FidelityFX modules
-(Windows-only), so DLSS, DLAA and FSR 3 aren't available. The release script packs only the Windows builds.
+(Windows-only), so DLSS, DLAA and FSR 3 aren't available: a game asking for DLSS/DLAA or FSR 3 gets FSR 2.2 (one
+warning). Copy the result to `bin/` (from WSL: `cp bin/godot.linuxbsd.template_release.x86_64 "/mnt/d/Projects/Custom
+Godot/godot-rc2-work/bin/"`); the release script then packs it as `ConceptEngine-<hash>-export-templates-linux-x86_64.zip`,
+after checking its version hash is the release commit (`--no-linux` leaves it out). Test in WSL with lavapipe (CPU
+Vulkan, about 2 fps): `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json ./Horde.x86_64`; a quick headless run
+checks startup and exit.
 
 ### PGO (the release template)
 
@@ -263,6 +268,14 @@ Before this, DLSS reported "not enabled" and stayed off.
 ---
 
 ## 3. Other engine changes
+- **Stock 4.8 RC 2 bug fixed: double free at exit from a lambda that outlives its script** (added 2026-12-16,
+  `modules/gdscript/gdscript.cpp`, `~GDScript`). A lambda or method Callable kept where it outlives its script
+  (another script's static variable, cleared by `GDScriptLanguage::finish` after that script is gone) stayed linked
+  in the dead script's `func_ptrs_to_update` list, so its destructor erased an element of a freed list. glibc
+  caught it: Horde's Linux export aborted on every exit ("double free or corruption (!prev)", backtrace through
+  `UpdatableFuncPtr::~UpdatableFuncPtr` from `GDScriptLanguage::finish`). On Windows the same free went unnoticed.
+  `~GDScript` now unlinks them after `clear()` (which already nulls their function). Checked: Horde's Linux export
+  (symbol build) exited cleanly in 3 of 3 runs, against an abort in each of 4 before.
 - **Frame fence stall log** (added 2026-12-14, `drivers/vulkan/rendering_device_driver_vulkan.{h,cpp}`).
   `fence_wait` first waits 5 s, then without a limit as stock. If the 5 s pass, it logs one error, "Vulkan fence
   stall: ...", with what the fence's submission waited on (swapchain image semaphores, other semaphores), how
