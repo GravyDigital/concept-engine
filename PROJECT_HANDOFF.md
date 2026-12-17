@@ -289,6 +289,36 @@ Before this, DLSS reported "not enabled" and stayed off.
   (the frame fences show 1 swapchain presented through Streamline, 1 image semaphore tied to the fence);
   without it, 0 lines. To read a release dump: `bin/godot.windows.editor.x86_64.sym.{exe,pdb}` is bfade5e rebuilt
   with `debug_symbols=yes extra_suffix=sym linkflags=/OPT:ICF`; its function table matches the release exe.
+- **Frame fence stall recovery** (added 2026-12-17, `drivers/vulkan/rendering_device_driver_vulkan.{h,cpp}`,
+  `_concept_recover_fence_stall`). After the stall log line above, instead of waiting forever, the driver works
+  out which semaphore the stuck frame is missing and signals it from a spare queue. Why: Horde froze for good three
+  times (17 Dec on an RTX 5080, twice on 14 Dec on Callum's RTX 3080), each time with OBS-style capture layers
+  stacked in the Vulkan chain (OBS's hook plus a second one, from another app or Overwolf) and Streamline's
+  interposer. The stall line each time: the frame fence's submission waited on 0 image semaphores and 1 other,
+  with 1 image semaphore tied to the fence. That is a frame split into chained command buffers: the first waited
+  on the swapchain image's acquire semaphore, the last only on the chain. The test switch below gives exactly that
+  line, so the likeliest cause is an acquire semaphore whose signal stays pending forever in a layer.
+  How: every submission records what it waited on (image acquire semaphores; semaphores from fenced submissions,
+  i.e. transfer workers, with that fence's submission count; semaphores from unfenced ones, the chain), and the
+  fenced one hands its frame's list to its fence. On a stall: if a transfer submission the frame waits on hasn't
+  finished either, that queue is the one stuck (a GPU hang) and it doesn't recover. Otherwise it signals the frame's
+  image semaphores in an empty `vkQueueSubmit` on another hardware queue (one the engine doesn't use first), waits
+  5 s more, then marks the swapchains for remaking and swaps the semaphores for new ones. The old ones are kept,
+  not destroyed, until the device goes, since the stuck signal may still land on them. One error line says it
+  recovered, or why not, and then it waits without a limit as stock. Note that double-signaling a binary semaphore
+  is outside the Vulkan spec. It only happens here after 5 s of a frozen game, when the other choice is the game
+  never moving again.
+  Found while testing: NVIDIA's driver doesn't block on a binary semaphore that nothing signals (an acquire told to
+  signal a fence instead didn't stall at all), so a dropped signal alone doesn't explain the freeze. A signal
+  that's pending and never completes does.
+  Test switch: `CONCEPT_TEST_DROP_ACQUIRE_SIGNAL=<n>` (environment). The n-th image acquire signals a throwaway
+  semaphore instead. A spare queue waits on that, then on a timeline semaphore nothing signals, before signaling
+  the real one. Timeline semaphores are switched on only with the switch set. After recovering, it lets the stuck
+  signal land late, on the retired semaphore. Needs two spare queues (NVIDIA has them).
+  Checked (Horde Sunfall, 30 s autotest, test build): with `=2000`, the stall line matches the field one, then
+  "recovered after 5.0 s", and the run goes on to its end at 367 fps average with a clean exit. Without the
+  switch, no stall lines; Horde's nine `--check` levels (60 s each) ALL PASS, 0 SCRIPT ERROR, 0 stall lines.
+  Cost: per submit, a few stores and one hash insert per signaled semaphore; per frame, one small copy.
 - **Stock 4.8 RC 2 bug fixed: shader cache shared by two processes** (added 2026-12-13,
   `servers/rendering/renderer_rd/shader_rd.cpp`). Copies of a game with the same name share
   `user://shader_cache` (a second checkout, an editor run next to a test). A game writes cache files in place,

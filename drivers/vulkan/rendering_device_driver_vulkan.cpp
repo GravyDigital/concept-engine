@@ -1750,6 +1750,14 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		timeline_semaphore_enabled = true;
 	}
 #endif
+	if (timeline_semaphore_support && !timeline_semaphore_enabled && concept_test_drop_acquire_at >= 0) {
+		// Concept Engine: the fence stall recovery test switch needs a semaphore whose wait never ends.
+		timeline_semaphore_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
+		timeline_semaphore_features.pNext = create_info_next;
+		timeline_semaphore_features.timelineSemaphore = VK_TRUE;
+		create_info_next = &timeline_semaphore_features;
+		timeline_semaphore_enabled = true;
+	}
 
 	VkDeviceCreateInfo create_info = {};
 	create_info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
@@ -2124,6 +2132,11 @@ Error RenderingDeviceDriverVulkan::initialize(uint32_t p_device_index, uint32_t 
 	context_device = context_driver->device_get(p_device_index);
 	physical_device = context_driver->physical_device_get(p_device_index);
 	frame_count = p_frame_count;
+
+	// Concept Engine: test switch for fence stall recovery (see swap_chain_acquire_framebuffer()).
+	if (OS::get_singleton()->has_environment("CONCEPT_TEST_DROP_ACQUIRE_SIGNAL")) {
+		concept_test_drop_acquire_at = OS::get_singleton()->get_environment("CONCEPT_TEST_DROP_ACQUIRE_SIGNAL").to_int();
+	}
 
 	// Copy the queue family properties the context already retrieved.
 	uint32_t queue_family_count = context_driver->queue_family_get_count(p_device_index);
@@ -3377,14 +3390,12 @@ Error RenderingDeviceDriverVulkan::fence_wait(FenceID p_fence) {
 		VkResult err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, 5'000'000'000ULL);
 		if (err == VK_TIMEOUT) {
 			_concept_report_fence_stall(fence, OS::get_singleton()->get_ticks_usec() - concept_wait_start);
-			err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, UINT64_MAX);
-			if (err == VK_SUCCESS) {
-				ERR_PRINT(vformat("Vulkan fence stall ended: the GPU finished the submission after %.1f s.", double(OS::get_singleton()->get_ticks_usec() - concept_wait_start) / 1000000.0));
-			}
+			err = _concept_recover_fence_stall(fence, concept_wait_start) == OK ? VK_SUCCESS : VK_ERROR_UNKNOWN;
 		}
 		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, FAILED, vformat("Couldn't wait for Vulkan fence (VkResult error %d).", err));
 	}
 
+	fence->concept_completed_serial = fence->concept_serial; // Concept Engine: for stall recovery.
 	VkResult err = vkResetFences(vk_device, 1, &fence->vk_fence);
 	ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, FAILED, vformat("Couldn't reset Vulkan fence (VkResult error %d).", err));
 
@@ -3427,7 +3438,7 @@ void RenderingDeviceDriverVulkan::_concept_report_fence_stall(const Fence *p_fen
 					  "That submission waited on %d swapchain image semaphore(s) and %d other semaphore(s) (an earlier submission of the same frame "
 					  "may have waited on the image), signals %d, presented %d swapchain(s) "
 					  "(present result %d%s). Last image acquire result %d%s. Image semaphores tied to this fence: %d. "
-					  "On %s thread. Waiting on without a limit.",
+					  "On %s thread. Trying to recover.",
 			double(p_waited_usec) / 1000000.0, since_submit, int(status),
 			p_fence->concept_wait_image_semaphores, p_fence->concept_wait_other_semaphores, p_fence->concept_signal_semaphores,
 			p_fence->concept_swap_chains, p_fence->concept_present_result, p_fence->concept_present_via_streamline ? ", through Streamline" : "",
@@ -3435,8 +3446,170 @@ void RenderingDeviceDriverVulkan::_concept_report_fence_stall(const Fence *p_fen
 			Thread::is_main_thread() ? "the main" : "a non-main"));
 }
 
+RenderingDeviceDriverVulkan::Queue *RenderingDeviceDriverVulkan::_concept_spare_queue(VkQueue p_exclude, bool p_last) {
+	// Concept Engine: a hardware queue other than p_exclude, preferring ones the engine doesn't use; the first such
+	// (stall recovery) or the last (its test switch, so the two differ when there are two).
+	Queue *found = nullptr;
+	for (uint32_t pass = 0; pass < 2 && found == nullptr; pass++) {
+		for (uint32_t f = 0; f < queue_families.size(); f++) {
+			for (uint32_t q = 0; q < queue_families[f].size(); q++) {
+				Queue &candidate = queue_families[f][q];
+				if (candidate.queue != VK_NULL_HANDLE && candidate.queue != p_exclude && (pass == 1 || candidate.virtual_count == 0)) {
+					if (found == nullptr || p_last) {
+						found = &candidate;
+					}
+				}
+			}
+		}
+	}
+	return found;
+}
+
+Error RenderingDeviceDriverVulkan::_concept_recover_fence_stall(Fence *p_fence, uint64_t p_wait_start_usec) {
+	// Concept Engine: the GPU hasn't reached this fence after 5 s. Seen in the field (rarely, on NVIDIA with OBS-style
+	// capture layers and Streamline in the chain): the frame waits on a semaphore that is never signaled, so the game
+	// froze forever. Work out which of the frame's waits can't have been signaled, and signal those from another
+	// queue, so the frame finishes; then remake the swapchain and the semaphores involved. What each wait was:
+	// - a swapchain image acquire semaphore: signaled by the presentation engine (through any layers). If everything
+	//   else the frame waited on is known done, these are the missing signal.
+	// - a semaphore from a fenced submission (transfer workers): if its fence is signaled, so is the semaphore. If
+	//   not, that other queue is the one stuck; it waits on nothing, so it isn't ours to fix (a GPU hang).
+	// - a semaphore from an unfenced submission on the same queue (a frame's chained command buffers): that
+	//   submission waited on the same frame's other semaphores, so it is covered by them.
+	const auto elapsed = [&]() { return double(OS::get_singleton()->get_ticks_usec() - p_wait_start_usec) / 1000000.0; };
+
+	LocalVector<const ConceptWait *> missing;
+	String upstream;
+	uint32_t unknown = 0;
+	for (const ConceptWait &w : p_fence->concept_waits) {
+		switch (w.kind) {
+			case CONCEPT_WAIT_IMAGE:
+				missing.push_back(&w);
+				break;
+			case CONCEPT_WAIT_FENCED:
+				if (w.signaler_fence != nullptr && w.signaler_fence->concept_completed_serial < w.signaler_serial && vkGetFenceStatus(vk_device, w.signaler_fence->vk_fence) == VK_NOT_READY) {
+					upstream = "a transfer submission it waits on hasn't finished either";
+				}
+				break;
+			case CONCEPT_WAIT_CHAINED:
+				break;
+			case CONCEPT_WAIT_UNKNOWN:
+				unknown++;
+				break;
+		}
+	}
+
+	// Another hardware queue to signal from: the stuck one is behind the wait. Prefer one the engine doesn't use.
+	const VkQueue stuck_queue = p_fence->concept_queue != nullptr ? queue_families[p_fence->concept_queue->queue_family][p_fence->concept_queue->queue_index].queue : VK_NULL_HANDLE;
+	Queue *signal_queue = _concept_spare_queue(stuck_queue, false);
+
+	String not_recovering;
+	if (!upstream.is_empty()) {
+		not_recovering = upstream;
+	} else if (missing.is_empty()) {
+		not_recovering = vformat("none of its %d waits is a swapchain image semaphore (%d of unknown origin)", p_fence->concept_waits.size(), unknown);
+	} else if (signal_queue == nullptr) {
+		not_recovering = "there is no other Vulkan queue to signal from";
+	}
+
+	if (not_recovering.is_empty()) {
+		LocalVector<VkSemaphore> signal;
+		for (const ConceptWait *w : missing) {
+			signal.push_back(w->semaphore);
+		}
+		VkSubmitInfo submit_info = {};
+		submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+		submit_info.signalSemaphoreCount = signal.size();
+		submit_info.pSignalSemaphores = signal.ptr();
+		signal_queue->submit_mutex.lock();
+		VkResult serr = vkQueueSubmit(signal_queue->queue, 1, &submit_info, VK_NULL_HANDLE);
+		signal_queue->submit_mutex.unlock();
+		if (serr != VK_SUCCESS) {
+			not_recovering = vformat("signaling the frame's %d image semaphore(s) failed (VkResult %d)", signal.size(), int(serr));
+		}
+	}
+
+	if (!not_recovering.is_empty()) {
+		ERR_PRINT(vformat("Vulkan fence stall: not recovering, because %s. Waiting on without a limit.", not_recovering));
+		VkResult err = vkWaitForFences(vk_device, 1, &p_fence->vk_fence, VK_TRUE, UINT64_MAX);
+		if (err == VK_SUCCESS) {
+			ERR_PRINT(vformat("Vulkan fence stall ended: the GPU finished the submission after %.1f s.", elapsed()));
+		}
+		return err == VK_SUCCESS ? OK : FAILED;
+	}
+
+	VkResult err = vkWaitForFences(vk_device, 1, &p_fence->vk_fence, VK_TRUE, 5'000'000'000ULL);
+	if (err != VK_SUCCESS) {
+		ERR_PRINT(vformat("Vulkan fence stall: signaling the frame's %d swapchain image semaphore(s) didn't free it (VkResult %d); something else is stuck. Waiting on without a limit.", missing.size(), int(err)));
+		err = vkWaitForFences(vk_device, 1, &p_fence->vk_fence, VK_TRUE, UINT64_MAX);
+		if (err == VK_SUCCESS) {
+			ERR_PRINT(vformat("Vulkan fence stall ended: the GPU finished the submission after %.1f s.", elapsed()));
+		}
+		return err == VK_SUCCESS ? OK : FAILED;
+	}
+
+	// The frame finished: the image semaphore signal was the missing one. A late signal from the presentation engine
+	// could still be pending on those semaphores, so don't reuse them: remake them, and remake their swapchains.
+	CommandQueue *queue = p_fence->concept_queue;
+	uint32_t remade = 0;
+	for (const ConceptWait *w : missing) {
+		if (queue == nullptr || w->image_semaphore_index >= queue->image_semaphores.size() || queue->image_semaphores[w->image_semaphore_index] != w->semaphore) {
+			continue;
+		}
+		SwapChain *swap_chain = queue->image_semaphores_swap_chains[w->image_semaphore_index];
+		if (swap_chain != nullptr) {
+			context_driver->surface_set_needs_resize(swap_chain->surface, true);
+		}
+		// Taken out of the fence's release list (fence_wait() would put the old index back on the free list).
+		bool tied = false;
+		for (uint32_t i = 0; i < queue->image_semaphores_for_fences.size(); i++) {
+			if (queue->image_semaphores_for_fences[i].first == p_fence && queue->image_semaphores_for_fences[i].second == w->image_semaphore_index) {
+				queue->image_semaphores_for_fences.remove_at(i);
+				tied = true;
+				break;
+			}
+		}
+		if (!tied) {
+			continue;
+		}
+		// Not destroyed: a late signal may still land on it. Retired until the device is destroyed.
+		_release_image_semaphore(queue, w->image_semaphore_index, true);
+		VkSemaphore fresh = VK_NULL_HANDLE;
+		VkSemaphoreCreateInfo create_info = {};
+		create_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+		if (vkCreateSemaphore(vk_device, &create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SEMAPHORE), &fresh) == VK_SUCCESS) {
+			concept_retired_semaphores.push_back(queue->image_semaphores[w->image_semaphore_index]);
+			queue->image_semaphores[w->image_semaphore_index] = fresh;
+			remade++;
+		}
+		queue->free_image_semaphores.push_back(w->image_semaphore_index);
+	}
+	if (concept_test_never != VK_NULL_HANDLE) {
+		// Test switch: now let the stuck signal land late, on the retired semaphore, as a layer's queue might.
+		VkSemaphoreSignalInfo signal_info = {};
+		signal_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO;
+		signal_info.semaphore = concept_test_never;
+		signal_info.value = 1;
+		vkSignalSemaphore(vk_device, &signal_info);
+	}
+	ERR_PRINT(vformat("Vulkan fence stall recovered after %.1f s: the frame waited on %d swapchain image acquire semaphore(s) (last acquire result %d%s) that "
+					  "were never signaled; signaled them from another queue, replaced %d of them and remade their swapchain(s).",
+			elapsed(), missing.size(), concept_last_acquire_result, concept_last_acquire_via_streamline ? ", through Streamline" : "", remade));
+	return OK;
+}
+
 void RenderingDeviceDriverVulkan::fence_free(FenceID p_fence) {
 	Fence *fence = (Fence *)(p_fence.id);
+	{
+		// Concept Engine: stall recovery must never query a destroyed fence.
+		MutexLock lock(concept_semaphore_signalers_mutex);
+		for (KeyValue<uint64_t, ConceptSignaler> &E : concept_semaphore_signalers) {
+			if (E.value.fence == fence) {
+				E.value.fence = nullptr; // Treated as done: its submission finished before the fence could be freed.
+				E.value.serial = 0;
+			}
+		}
+	}
 	vkDestroyFence(vk_device, fence->vk_fence, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_FENCE));
 	memdelete(fence);
 }
@@ -3456,6 +3629,10 @@ RDD::SemaphoreID RenderingDeviceDriverVulkan::semaphore_create() {
 }
 
 void RenderingDeviceDriverVulkan::semaphore_free(SemaphoreID p_semaphore) {
+	{
+		MutexLock lock(concept_semaphore_signalers_mutex); // Concept Engine: stall recovery bookkeeping.
+		concept_semaphore_signalers.erase(uint64_t(p_semaphore.id));
+	}
 	vkDestroySemaphore(vk_device, VkSemaphore(p_semaphore.id), VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SEMAPHORE));
 }
 
@@ -3558,6 +3735,13 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 			VkSemaphore wait_semaphore = command_queue->image_semaphores[command_queue->pending_semaphores_for_execute[i]];
 			wait_semaphores.push_back(wait_semaphore);
 			wait_semaphores_stages.push_back(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+			if (p_cmd_buffers.size() > 0) { // Concept Engine: for stall recovery (see fence_wait()).
+				ConceptWait w;
+				w.semaphore = wait_semaphore;
+				w.kind = CONCEPT_WAIT_IMAGE;
+				w.image_semaphore_index = command_queue->pending_semaphores_for_execute[i];
+				command_queue->concept_frame_waits.push_back(w);
+			}
 		}
 
 		command_queue->pending_semaphores_for_execute.clear();
@@ -3567,6 +3751,21 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 		// FIXME: Allow specifying the stage mask in more detail.
 		wait_semaphores.push_back(VkSemaphore(p_wait_semaphores[i].id));
 		wait_semaphores_stages.push_back(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+	}
+	if (p_cmd_buffers.size() > 0 && p_wait_semaphores.size() > 0) {
+		// Concept Engine: for stall recovery, what each waited semaphore was signaled by (see fence_wait()).
+		MutexLock lock(concept_semaphore_signalers_mutex);
+		for (uint32_t i = 0; i < p_wait_semaphores.size(); i++) {
+			ConceptWait w;
+			w.semaphore = VkSemaphore(p_wait_semaphores[i].id);
+			HashMap<uint64_t, ConceptSignaler>::ConstIterator it = concept_semaphore_signalers.find(uint64_t(p_wait_semaphores[i].id));
+			if (it) {
+				w.kind = it->value.fence != nullptr ? CONCEPT_WAIT_FENCED : CONCEPT_WAIT_CHAINED;
+				w.signaler_fence = it->value.fence;
+				w.signaler_serial = it->value.serial;
+			}
+			command_queue->concept_frame_waits.push_back(w);
+		}
 	}
 
 	if (!pending_flushes.allocations.is_empty()) {
@@ -3626,6 +3825,22 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, FAILED, vformat("Couldn't submit to Vulkan queue (VkResult error %d).", err));
 
 		if (fence != nullptr) {
+			fence->concept_serial++; // Concept Engine: for stall recovery.
+		}
+		if (p_cmd_semaphores.size() > 0) {
+			// Concept Engine: for stall recovery, which submission signals these semaphores (see fence_wait()).
+			MutexLock lock(concept_semaphore_signalers_mutex);
+			for (uint32_t i = 0; i < p_cmd_semaphores.size(); i++) {
+				concept_semaphore_signalers[uint64_t(p_cmd_semaphores[i].id)] = { fence, fence != nullptr ? fence->concept_serial : 0 };
+			}
+		}
+
+		if (fence != nullptr) {
+			// Concept Engine: the frame's waits, for stall recovery (see fence_wait()).
+			fence->concept_waits = command_queue->concept_frame_waits;
+			fence->concept_queue = command_queue;
+			command_queue->concept_frame_waits.clear();
+
 			// Concept Engine: for the fence stall log line (see fence_wait()).
 			fence->concept_submit_usec = OS::get_singleton()->get_ticks_usec();
 			fence->concept_wait_image_semaphores = wait_semaphores.size() - p_wait_semaphores.size();
@@ -4429,7 +4644,62 @@ RDD::FramebufferID RenderingDeviceDriverVulkan::swap_chain_acquire_framebuffer(C
 	swap_chain->command_queues_acquired.push_back(command_queue);
 	swap_chain->command_queues_acquired_semaphores.push_back(semaphore_index);
 
-	err = _swap_chain_functions(swap_chain->surface).AcquireNextImageKHR(vk_device, swap_chain->vk_swapchain, UINT64_MAX, semaphore, VK_NULL_HANDLE, &swap_chain->image_index);
+	if (unlikely(concept_test_drop_acquire_at >= 0) && ++concept_acquire_count == concept_test_drop_acquire_at) {
+		// Concept Engine test switch (CONCEPT_TEST_DROP_ACQUIRE_SIGNAL): the image semaphore's signal is left pending
+		// forever, as when a layer routes it through a queue that never gets there. The presentation engine signals a
+		// throwaway semaphore instead; a spare queue waits on it, then waits on a semaphore nothing signals before it
+		// signals the image semaphore. (A semaphore with no signal at all doesn't stall NVIDIA's driver; this does.)
+		// Fence stall recovery in fence_wait() must then get the frame going again. Test only: it leaks two semaphores
+		// and blocks that spare queue for good.
+		const VkQueue main_queue = queue_families[command_queue->queue_family][command_queue->queue_index].queue;
+		Queue *test_queue = _concept_spare_queue(main_queue, true);
+		VkSemaphore throwaway = VK_NULL_HANDLE;
+		VkSemaphore never = VK_NULL_HANDLE;
+		VkSemaphoreCreateInfo sem_info = {};
+		sem_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+		vkCreateSemaphore(vk_device, &sem_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SEMAPHORE), &throwaway);
+		// A timeline semaphore waited on at value 1, which nothing signals (a binary one with no signal doesn't block).
+		VkSemaphoreTypeCreateInfo type_info = {};
+		type_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
+		type_info.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+		VkSemaphoreCreateInfo never_info = sem_info;
+		never_info.pNext = &type_info;
+		vkCreateSemaphore(vk_device, &never_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SEMAPHORE), &never);
+		const bool usable = timeline_semaphore_enabled && test_queue != nullptr && test_queue != _concept_spare_queue(main_queue, false);
+		err = _swap_chain_functions(swap_chain->surface).AcquireNextImageKHR(vk_device, swap_chain->vk_swapchain, UINT64_MAX, usable ? throwaway : semaphore, VK_NULL_HANDLE, &swap_chain->image_index);
+		if (usable && (err == VK_SUCCESS || err == VK_SUBOPTIMAL_KHR)) {
+			const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+			VkSubmitInfo submits[2] = {};
+			submits[0].sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+			submits[0].waitSemaphoreCount = 1;
+			submits[0].pWaitSemaphores = &throwaway;
+			submits[0].pWaitDstStageMask = &stage;
+			submits[1].sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+			submits[1].waitSemaphoreCount = 1;
+			submits[1].pWaitSemaphores = &never;
+			submits[1].pWaitDstStageMask = &stage;
+			submits[1].signalSemaphoreCount = 1;
+			submits[1].pSignalSemaphores = &semaphore;
+			const uint64_t wait_value = 1;
+			const uint64_t signal_value = 0;
+			VkTimelineSemaphoreSubmitInfo timeline_info = {};
+			timeline_info.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+			timeline_info.waitSemaphoreValueCount = 1;
+			timeline_info.pWaitSemaphoreValues = &wait_value;
+			timeline_info.signalSemaphoreValueCount = 1;
+			timeline_info.pSignalSemaphoreValues = &signal_value;
+			submits[1].pNext = &timeline_info;
+			test_queue->submit_mutex.lock();
+			VkResult serr = vkQueueSubmit(test_queue->queue, 2, submits, VK_NULL_HANDLE);
+			test_queue->submit_mutex.unlock();
+			concept_test_never = never;
+		WARN_PRINT(vformat("CONCEPT_TEST_DROP_ACQUIRE_SIGNAL: swapchain image acquire %d's semaphore signal is left pending until recovery (submit result %d).", concept_acquire_count, int(serr)));
+		} else {
+			WARN_PRINT(vformat("CONCEPT_TEST_DROP_ACQUIRE_SIGNAL: not tested (needs two spare Vulkan queues and timeline semaphores%s).", usable ? "; the acquire failed" : ""));
+		}
+	} else {
+		err = _swap_chain_functions(swap_chain->surface).AcquireNextImageKHR(vk_device, swap_chain->vk_swapchain, UINT64_MAX, semaphore, VK_NULL_HANDLE, &swap_chain->image_index);
+	}
 	concept_last_acquire_result = err; // Concept Engine: for the fence stall log line (see fence_wait()).
 	concept_last_acquire_via_streamline = _is_streamline_main_surface(swap_chain->surface);
 	if (err == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -8101,6 +8371,11 @@ RenderingDeviceDriverVulkan::~RenderingDeviceDriverVulkan() {
 #endif
 
 	memdelete(powervr_rogue_shader_crash_workaround_mutex);
+
+	// Concept Engine: semaphores fence stall recovery took out of use (see _concept_recover_fence_stall()).
+	for (VkSemaphore semaphore : concept_retired_semaphores) {
+		vkDestroySemaphore(vk_device, semaphore, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SEMAPHORE));
+	}
 
 	while (small_allocs_pools.size()) {
 		HashMap<uint32_t, VmaPool>::Iterator E = small_allocs_pools.begin();

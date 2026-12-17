@@ -402,9 +402,31 @@ public:
 	/****************/
 
 private:
+	struct Fence;
+	// Concept Engine: a semaphore a frame's submissions waited on, kept for fence stall recovery (see fence_wait()).
+	enum ConceptWaitKind : uint8_t {
+		CONCEPT_WAIT_IMAGE, // A swapchain image acquire semaphore (signaled by the presentation engine).
+		CONCEPT_WAIT_FENCED, // Signaled by a submission with a fence (transfer workers).
+		CONCEPT_WAIT_CHAINED, // Signaled by an earlier submission without a fence (a frame's chained command buffers).
+		CONCEPT_WAIT_UNKNOWN, // Never seen signaled by a submission.
+	};
+	struct ConceptWait {
+		VkSemaphore semaphore = VK_NULL_HANDLE;
+		Fence *signaler_fence = nullptr; // For CONCEPT_WAIT_FENCED.
+		uint64_t signaler_serial = 0; // The signaler fence's submission count at that submission.
+		uint32_t image_semaphore_index = UINT32_MAX; // For CONCEPT_WAIT_IMAGE.
+		ConceptWaitKind kind = CONCEPT_WAIT_UNKNOWN;
+	};
+
 	struct Fence {
 		VkFence vk_fence = VK_NULL_HANDLE;
 		CommandQueue *queue_signaled_from = nullptr;
+		// Concept Engine: every semaphore the submissions of this fence's frame waited on (the fenced one and the
+		// unfenced ones before it on the same queue), and the queue, for stall recovery.
+		LocalVector<ConceptWait> concept_waits;
+		CommandQueue *concept_queue = nullptr;
+		uint64_t concept_serial = 0; // Fenced submissions so far.
+		uint64_t concept_completed_serial = 0; // The last of them fence_wait() saw finish.
 		// Concept Engine: what the last submission that signals this fence waited on, for the log line
 		// fence_wait() writes when the GPU hasn't finished it after a few seconds (see _concept_report_fence_stall()).
 		uint64_t concept_submit_usec = 0;
@@ -420,6 +442,21 @@ private:
 	int32_t concept_last_acquire_result = 0;
 	bool concept_last_acquire_via_streamline = false;
 	void _concept_report_fence_stall(const Fence *p_fence, uint64_t p_waited_usec);
+	// Concept Engine: fence stall recovery. Which submission last signaled each semaphore (its fence, or none).
+	struct ConceptSignaler {
+		Fence *fence = nullptr; // nullptr: an unfenced submission.
+		uint64_t serial = 0;
+	};
+	HashMap<uint64_t, ConceptSignaler> concept_semaphore_signalers; // Keyed by the VkSemaphore handle.
+	BinaryMutex concept_semaphore_signalers_mutex;
+	// Test switch (CONCEPT_TEST_DROP_ACQUIRE_SIGNAL=<n>): the n-th swapchain image acquire signals a throwaway fence
+	// instead of its semaphore, as a layer that drops the signal would, so the frame stalls and must recover.
+	int64_t concept_test_drop_acquire_at = -1;
+	int64_t concept_acquire_count = 0;
+	Error _concept_recover_fence_stall(Fence *p_fence, uint64_t p_wait_start_usec);
+	Queue *_concept_spare_queue(VkQueue p_exclude, bool p_last);
+	LocalVector<VkSemaphore> concept_retired_semaphores;
+	VkSemaphore concept_test_never = VK_NULL_HANDLE;
 
 public:
 	virtual FenceID fence_create() override final;
@@ -450,6 +487,7 @@ private:
 		LocalVector<uint32_t> pending_semaphores_for_fence;
 		LocalVector<uint32_t> free_image_semaphores;
 		LocalVector<Pair<Fence *, uint32_t>> image_semaphores_for_fences;
+		LocalVector<ConceptWait> concept_frame_waits; // Concept Engine: waits since the last fenced submission.
 		uint32_t queue_family = 0;
 		uint32_t queue_index = 0;
 	};
